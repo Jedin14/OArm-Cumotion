@@ -113,18 +113,21 @@
       velocity="${limits.velocity}" />
   </xacro:macro>
   
-  <xacro:macro name="openarm-kinematics" params="name config offset:=none reflect:=1">
+  <!-- zr / zp / zy (2026-11-24): a joint's encoder zero error, rad, added to its origin's roll /
+       pitch / yaw; the origin turned about the joint's own axis, so the model shows the link where
+       it really is for the angle the motor reports (openarm_arm.xacro: left joint 7). -->
+  <xacro:macro name="openarm-kinematics" params="name config offset:=none reflect:=1 zr:=0 zp:=0 zy:=0">
     <xacro:property name="kinematics" value="${config[name]['kinematic']}" lazy_eval="false" />
     <xacro:if value="${offset != 'none'}">
       <xacro:property name="offset" value="${offset[name]['kinematic_offset']}" lazy_eval="false" />
       <origin
         xyz="${kinematics.x + offset.x} ${kinematics.y + offset.y} ${kinematics.z + offset.z}"
-        rpy="${reflect*(kinematics.roll + offset.roll)} ${reflect*(kinematics.pitch + offset.pitch)} ${reflect*(kinematics.yaw + offset.yaw)}" />
+        rpy="${reflect*(kinematics.roll + offset.roll) + zr} ${reflect*(kinematics.pitch + offset.pitch) + zp} ${reflect*(kinematics.yaw + offset.yaw) + zy}" />
     </xacro:if>
     <xacro:unless value="${offset != 'none'}">
       <origin
         xyz="${kinematics.x} ${kinematics.y} ${kinematics.z}"
-        rpy="${reflect*kinematics.roll} ${reflect*kinematics.pitch} ${reflect*kinematics.yaw}" />
+        rpy="${reflect*kinematics.roll + zr} ${reflect*kinematics.pitch + zp} ${reflect*kinematics.yaw + zy}" />
     </xacro:unless>
   </xacro:macro>
 

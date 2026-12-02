@@ -9,8 +9,8 @@ Nothing here moves the arm. What moves is where the robot thinks its sensors are
   camera  the D455's mount, camera_joint (world -> camera_bottom_screw_frame), handed to
           robot_state_publisher at once (as CALIBRATE's APPLY does): tf, the camera's
           cloud, every click and the next octomap follow
-  LiDAR   the L2's mount on robot/lidar_bridge.py (mount_xyz / mount_rpy_deg; it takes
-          them while running; mount_spin_deg is left as it is)
+  LiDAR   the L2's mount on robot/lidar_bridge.py (mount_xyz / mount_rpy_deg /
+          mount_spin_deg; it takes them while running)
 
 How (2026-11-16): hold something you can see on the working tip -- the palm of your hand,
 the tip in its centre -- or just look at the arm in the clouds. The yellow ball in RViz
@@ -22,6 +22,15 @@ on the ball.
   move                    the cloud along the robot's axes (X forward red, Y left green,
                           Z up blue)
   turn                    the cloud about the ball, so what already lines up there stays
+  LiDAR, its own axes     (2026-11-24) the LiDAR turned about ITS OWN red / green / blue
+                          axes, the L2 itself the pivot -- it stays where it is, only its
+                          cloud turns. Blue (its dome axis) is mount_spin_deg: "45 deg about
+                          blue" is one press at step 45 (+45 was the user's "45 left" of
+                          2026-11-24). Steps up to 90 deg
+  Reload                  both mounts read again from the robot as they are now. A LiDAR
+                          mount changed elsewhere (ros2 param set, a restart with new
+                          defaults) is also taken by itself within 2 s, when nothing here is
+                          waiting to be sent -- so this window never sends an old one back
   Fit camera to the arm   the camera onto the arm's model as it stands now -- no motion,
                           hands away: its depth onto the URDF meshes posed by the encoders.
                           One posture pins down little, so a shift only (what the arm does
@@ -590,12 +599,15 @@ def make_node():
             return ([float(a) for a in xyz], [float(a) for a in rpy], float(spin),
                     (v[0].type, v[1].type))
 
-        def set_lidar_mount(self, xyz, rpy_deg):
+        def set_lidar_mount(self, xyz, rpy_deg, spin_deg=None):
             dbl = lambda vals: ParameterValue(type=ParameterType.PARAMETER_DOUBLE_ARRAY,
                                               double_array_value=[float(a) for a in vals])
-            done = self.call(self.lid_set, SetParameters.Request(parameters=[
-                Parameter(name='mount_xyz', value=dbl(xyz)),
-                Parameter(name='mount_rpy_deg', value=dbl(rpy_deg))]), 5.0)
+            params = [Parameter(name='mount_xyz', value=dbl(xyz)),
+                      Parameter(name='mount_rpy_deg', value=dbl(rpy_deg))]
+            if spin_deg is not None:
+                params.append(Parameter(name='mount_spin_deg', value=ParameterValue(
+                    type=ParameterType.PARAMETER_DOUBLE, double_value=float(spin_deg))))
+            done = self.call(self.lid_set, SetParameters.Request(parameters=params), 5.0)
             if done is None or not done.results:
                 return False, 'lidar_bridge did not answer'
             bad = [r.reason for r in done.results if not r.successful]
@@ -641,8 +653,11 @@ class Aligner:
         self.cam_ref = (0.0, 0.0, 0.0)            # rad, the rpy spelling to stay near
         self.lid = self.lid_start = self.lid_saved = self.lid_applied = None
         self.lid_ref = (0.0, 0.0, 0.0)            # deg
-        self.spin = 0.0                           # deg, kept as it is
-        self.undo = []
+        self.spin = 0.0                           # deg: mount_spin_deg (its own blue axis)
+        self.spin_start = self.spin_saved = 0.0
+        self.undo = []                            # (cam, lid, spin)
+        self._last_external = 0.0
+        self.note = None                          # a text for the window, once
         self.problems = {'camera': 'not read yet', 'lidar': 'not read yet'}
         self.cam_metric = 'camera vs arm: loading the robot model...'
         self.lid_metric = 'LiDAR vs camera: no status yet'
@@ -680,8 +695,45 @@ class Aligner:
         with self.lock:
             self.lid = self.lid_start = self.lid_saved = self.lid_applied = T
             self.lid_ref, self.spin = tuple(rpy), spin
+            self.spin_start = self.spin_saved = spin
         self.problems['lidar'] = ''
         return True
+
+    def reload(self):
+        """Both mounts read again from the robot as they are now (Undo takes it back)."""
+        with self.lock:
+            self.undo.append((self.cam, self.lid, self.spin))
+        ok_c, ok_l = self.load_camera(), self.load_lidar()
+        return ok_c, ok_l
+
+    def check_external(self):
+        """A LiDAR mount changed outside this window (ros2 param set, a terminal 1 restart
+        with new defaults): taken as it is now -- only when nothing here is waiting to be
+        sent. -> a text when it was, else None."""
+        with self.lock:
+            if self.lid is None or self.lid_applied is not self.lid:
+                return None
+            applied = self.lid_applied
+        got = self.node.lidar_mount()
+        if got is None:
+            return None
+        xyz, rpy, spin, _types = got
+        T = pose(rpy_matrix(*np.radians(rpy)) @ rot_z(math.radians(spin)), xyz)
+        if np.allclose(T, applied, atol=1e-6):
+            return None
+        with self.lock:
+            if self.lid_applied is not applied or self.lid is not applied:
+                return None                       # (a nudge meanwhile: ours goes out)
+            self.undo.append((self.cam, self.lid, self.spin))
+            self.lid = self.lid_start = self.lid_saved = self.lid_applied = T
+            self.lid_ref, self.spin = tuple(rpy), spin
+            self.spin_start = self.spin_saved = spin
+        mm, deg = change(applied, T)
+        text = (f'the LiDAR mount was changed outside this window ({mm:.1f} mm / {deg:.2f} deg): '
+                f'taken as it is now (spin {spin:.1f})')
+        self.problems['lidar'] = ''
+        self.note = text
+        return text
 
     def camera_values(self, T=None):
         T = self.cam if T is None else T
@@ -690,7 +742,7 @@ class Aligner:
         return T[:3, 3].copy(), rpy_near(T[:3, :3], self.cam_ref)
 
     def lidar_values(self, T=None):
-        """(xyz m, rpy deg) for lidar_bridge: R = rpy(rpy) * rot_z(spin), spin kept."""
+        """(xyz m, rpy deg) for lidar_bridge: R = rpy(rpy) * rot_z(spin), with self.spin."""
         T = self.lid if T is None else T
         if T is None:
             return None
@@ -709,21 +761,35 @@ class Aligner:
 
     def apply_world(self, which, d):
         with self.lock:
-            self.undo.append((self.cam, self.lid))
+            self.undo.append((self.cam, self.lid, self.spin))
             if which in ('both', 'camera') and self.cam is not None:
                 self.cam = d @ self.cam
             if which in ('both', 'lidar') and self.lid is not None:
                 self.lid = d @ self.lid
 
+    def turn_lidar_own(self, axis, deg):
+        """The LiDAR turned `deg` about its OWN axis (0 red, 1 green, 2 blue = the dome,
+        mount_spin_deg), the L2 itself the pivot: it stays where it is, its cloud turns
+        (2026-11-24, the user: "along its axis rather than from centre"). About blue it is
+        the spin itself (roll / pitch / yaw unchanged). False without a LiDAR mount."""
+        with self.lock:
+            if self.lid is None:
+                return False
+            self.undo.append((self.cam, self.lid, self.spin))
+            self.lid = self.lid @ pose(axis_angle(np.eye(3)[axis], math.radians(deg)), [0, 0, 0])
+            if axis == 2:
+                self.spin = self.spin + deg
+        return True
+
     def undo_last(self):
         with self.lock:
             if self.undo:
-                self.cam, self.lid = self.undo.pop()
+                self.cam, self.lid, self.spin = self.undo.pop()
 
     def revert(self):
         with self.lock:
-            self.undo.append((self.cam, self.lid))
-            self.cam, self.lid = self.cam_start, self.lid_start
+            self.undo.append((self.cam, self.lid, self.spin))
+            self.cam, self.lid, self.spin = self.cam_start, self.lid_start, self.spin_start
 
     def dirty(self):
         same = lambda a, b: (a is None and b is None) or (
@@ -758,7 +824,7 @@ class Aligner:
         if lid_due:
             self._last_lidar_write = now
             xyz, rpy = self.lidar_values(lid)
-            ok, why = self.node.set_lidar_mount(xyz, rpy)
+            ok, why = self.node.set_lidar_mount(xyz, rpy, self.spin)
             with self.lock:
                 if ok:
                     self.lid_applied = lid
@@ -783,6 +849,9 @@ class Aligner:
         while not self.stop:
             try:
                 self.apply_once()
+                if time.monotonic() - self._last_external > 2.0:
+                    self._last_external = time.monotonic()
+                    self.check_external()
             except Exception as exc:              # keep going; say it
                 self.problems['camera'] = self.problems['camera'] or f'error: {exc}'
             time.sleep(0.15)
@@ -807,7 +876,12 @@ class Aligner:
             if urdf is not None:
                 self.surface = rcc.RobotSurface(urdf)
         except Exception as exc:
-            self.surface_note = f'no robot model: {exc}'
+            # (2026-11-25: "No module named 'trimesh'" -- the window was started with the
+            # system python; trimesh (it reads the URDF's meshes) is in native/venv)
+            hint = (" - start this window after 'source native/setup.bash' (trimesh, which "
+                    "reads the robot's meshes, is in native/venv); the camera-vs-arm fit "
+                    "needs it, the LiDAR does not") if isinstance(exc, ImportError) else ''
+            self.surface_note = f'no robot model: {exc}{hint}'
 
     def arm_poses(self):
         return {f'openarm_{arm}_{s}': self.node.lookup('world', f'openarm_{arm}_{s}')
@@ -1016,6 +1090,7 @@ class Aligner:
             texts.append(save_lidar(xyz, rpy, self.spin, self.lid_saved, lid, when, stamp))
             with self.lock:
                 self.lid_saved = lid
+                self.spin_saved = self.spin
         return texts, build
 
 
@@ -1085,6 +1160,33 @@ def run_gui(node, al):
     tk.Label(turn_box, text='step, deg').grid(row=3, column=0, columnspan=2)
     tk.OptionMenu(turn_box, step_deg, '0.05', '0.1', '0.25', '0.5', '1', '2').grid(
         row=3, column=2, sticky='w')
+
+    # the LiDAR about its OWN axes, the L2 the pivot (2026-11-24)
+    own_deg = tk.StringVar(value='1')
+
+    def do_own(axis, sign):
+        deg = sign * float(own_deg.get())
+        if not al.turn_lidar_own(axis, deg):
+            say.set('no LiDAR mount read yet (is lidar_bridge running?)')
+            return
+        name = ('red', 'green', 'blue (its dome axis: spin)')[axis]
+        say.set(f'LiDAR turned {deg:+g} deg about its own {name} axis - it stays where it is'
+                + (f'; spin now {al.spin:.1f}' if axis == 2 else ''))
+
+    own_box = tk.LabelFrame(pads, text='Turn the LiDAR about its OWN axes (it stays put)')
+    own_box.pack(side='left', fill='y', **pad)
+    for row, (name, axis) in enumerate((('its red (X)', 0), ('its green (Y)', 1),
+                                        ('its blue (Z, dome) = spin', 2))):
+        tk.Button(own_box, text='↺ −', width=4,
+                  command=lambda a=axis: do_own(a, -1)).grid(row=row, column=0, **pad)
+        tk.Button(own_box, text='↻ +', width=4,
+                  command=lambda a=axis: do_own(a, +1)).grid(row=row, column=1, **pad)
+        tk.Label(own_box, text=name).grid(row=row, column=2, sticky='w')
+    tk.Label(own_box, text='step, deg').grid(row=3, column=0, columnspan=2)
+    tk.OptionMenu(own_box, own_deg, '0.25', '0.5', '1', '2', '5', '15', '45', '90').grid(
+        row=3, column=2, sticky='w')
+    tk.Label(own_box, text='(+45 about blue was your "45 left", 11-24)', fg='#555555').grid(
+        row=4, column=0, columnspan=3, sticky='w')
 
     readout = tk.Frame(root)
     readout.pack(fill='x', **pad)
@@ -1239,7 +1341,14 @@ def run_gui(node, al):
 
     buttons = tk.Frame(root)
     buttons.pack(fill='x', **pad)
+    def on_reload():
+        ok_c, ok_l = al.reload()
+        say.set('read again from the robot: ' + ', '.join(
+            f'{n} {"ok" if ok else "NOT read (" + al.problems[n] + ")"}'
+            for n, ok in (('camera', ok_c), ('lidar', ok_l))) + ' (Undo takes it back)')
+
     for text, cmd in (('Undo', al.undo_last), ('Revert to start', al.revert),
+                      ('Reload from the robot', on_reload),
                       ('Fit camera to the arm', on_fit), ('Fit LiDAR to the camera', on_lidar_fit),
                       ('Rebuild octomap', on_map), ('Save', on_save)):
         tk.Button(buttons, text=text, command=cmd).pack(side='left', **pad)
@@ -1271,6 +1380,10 @@ def run_gui(node, al):
                                + (f'   ({al.problems["lidar"]})' if al.problems['lidar'] else '')))
         met_c.config(text=al.cam_metric)
         met_l.config(text=al.lid_metric)
+        note = getattr(al, 'note', None)
+        if note:
+            al.note = None
+            say.set(note)
         root.after(400, refresh)
 
     root.protocol('WM_DELETE_WINDOW', on_close)

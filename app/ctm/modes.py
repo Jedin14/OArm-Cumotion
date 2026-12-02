@@ -92,7 +92,8 @@ class ModesMixin:
                 continue
             if now is not None and np.max(np.abs(np.array(now) - target)) <= AT_POSE:
                 continue
-            if not node.move_joints(arm, target, f'{arm} to {name}', via_home=False):
+            if not node.move_joints(arm, target, f'{arm} to {name}', via_home=False) and \
+                    not self._out_of_the_map(arm, target, name):
                 self.say(f'{arm} arm: could not reach {name}', True)
                 ok = False
         self.mode = mode if ok else self.detect_mode()
@@ -100,7 +101,30 @@ class ModesMixin:
             self.say(f'{mode} mode' + (f': {self.next_hint}' if mode == 'pick' else ''))
         return ok
 
+    def _out_of_the_map(self, arm, target, name):
+        """The arm stands in the camera map -- only its own bodies against <octomap>
+        (2026-11-23: after a web GUI restart with the arm left out at the top row, every
+        plan "started in collision"): to `target` once more with those let through."""
+        node = self.node
+        trap = node.octomap_trap(arm) if hasattr(node, 'octomap_trap') else None
+        if not trap or not trap[0] or trap[1]:
+            return False
+        short = ', '.join(n.replace(f'openarm_{arm}_', '') for n in trap[0])
+        self.say(f'{arm} arm: it stands in the camera map ({short}) - to {name} with those let '
+                 f'through', True)
+        with node.stuck_out(arm, trap[0]):
+            return bool(node.move_joints(arm, target, f'{arm} to {name} (map let through)',
+                                         via_home=False))
+
     def ensure_pick_mode(self):
         """Both arms to pre_pick (a pose move: both arms, whatever the pick
-        tool -- only the pick itself is the tool's arm alone, ctm/touch.py)."""
-        return self.mode == 'pick' or self.go_mode('pick')
+        tool -- only the pick itself is the tool's arm alone, ctm/touch.py) --
+        unless both really are there now. 2026-11-23: the remembered mode said
+        'pick' after the boot walk had taken the arms to navigation and home, and
+        picks started from wherever the arms were (odd ways in, odd legs to the
+        drop): the joints decide, not the flag."""
+        if self.mode == 'pick' and self.detect_mode() == 'pick':
+            return True
+        if self.mode == 'pick':
+            self.say('the arms are not at pre_pick any more - back there before the pick')
+        return self.go_mode('pick')

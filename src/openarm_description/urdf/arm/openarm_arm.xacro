@@ -125,8 +125,14 @@
       <xacro:link_with_sc no_prefix="${no_prefix}" name="link7" kinematics_link="${kinematics_link}" inertials="${inertials}" reflect="${reflect}"/>
     </xacro:unless>
 
+    <!-- 2026-11-24: the LEFT joint 7 is really 2 deg further than its encoder says (the user: given
+         90 deg it stands at ~92-93; the encoder read 89.95 = its command, so the error is after the
+         encoder: its zero or the vacuum bracket's clocking). The origin is turned +2 deg about the
+         joint's axis (0 reflect 0): the model puts link 7 where it really is, and a pose asked for
+         gets joint 7 2 deg less. Same value in robot/openarm.urdf. Back: j7_zero 0. -->
+    <xacro:property name="j7_zero" value="${0.034907 if arm_prefix == 'left_' else 0}" />
     <joint name="${prefix}joint7" type="revolute">
-      <xacro:openarm-kinematics name="joint7" config="${kinematics}" />
+      <xacro:openarm-kinematics name="joint7" config="${kinematics}" zp="${reflect * j7_zero}" />
       <parent link="${prefix}link6"/>
       <child link="${prefix}link7"/>
       <axis xyz="0 ${reflect} 0"/>

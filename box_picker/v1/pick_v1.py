@@ -85,6 +85,28 @@ def draw(color, boxes, res):
         label = f"{k + 1}" + (" F" if p["fallen"] else f" L{p['cell'][0] + 1}" if p["cell"] is not None else "")
         cv2.putText(img, label, (u + 6, v - 6), 0, 0.55, (0, 0, 0), 4)
         cv2.putText(img, label, (u + 6, v - 6), 0, 0.55, col, 2)
+    ng = res.get("no_grip")
+    if ng is not None and ng["box"] < len(boxes):   # the next box can't be gripped: red, and why
+        cs, _ = cv2.findContours(boxes[ng["box"]].mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(img, cs, -1, (0, 0, 255), 3)
+        x, y = int(boxes[ng["box"]].bbox[0]), int(boxes[ng["box"]].bbox[1])
+        for col, wt in (((0, 0, 0), 4), ((0, 0, 255), 2)):
+            cv2.putText(img, f"{len(picks) + 1} CAN'T GRIP", (x, max(y - 6, 36)), 0, 0.55, col, wt)
+    if res.get("show_scores"):                   # SAM's confidence (the pick loop's K)
+        def tag(text, x, y, col):
+            cv2.putText(img, text, (x, y), 0, 0.45, (0, 0, 0), 3)
+            cv2.putText(img, text, (x, y), 0, 0.45, col, 1)
+        for m, s in res.get("below") or ():      # outlines under the cut-off: grey, not boxes
+            cs, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            cv2.drawContours(img, cs, -1, (160, 160, 160), 1)
+            v, u = np.nonzero(m)
+            tag(f"{s:.2f}", int(u.min()) + 3, int(v.min()) + 14, (200, 200, 200))
+        for b in boxes:
+            if getattr(b, "score", None) is not None:
+                tag(f"{b.score:.2f}", int(b.bbox[0]) + 3, int(b.bbox[1]) + 14, (255, 255, 255))
+        cv2.rectangle(img, (0, img.shape[0] - 44), (img.shape[1], img.shape[0] - 22), (0, 0, 0), -1)
+        cv2.putText(img, f"numbers: SAM confidence. White: a box (over {res.get('score_cut', 0.4):.2f}); "
+                         "grey outline: under it, not used", (6, img.shape[0] - 29), 0, 0.42, (255, 255, 255), 1)
     given = res.get("box_given_mm")
     w, h, d = res["box_size_mm"] or (None, None, None)
     if given and given[0] and given[1]:

@@ -1,0 +1,81 @@
+"""Check v1 on the PC with the robot's own picks: listens to the robot's /beast_arm/arm_action/status
+and tells pick_loop.py when the arm is back. Read only: nothing is sent to the robot.
+
+ROS 2 Humble's Python is 3.10 and the pick loop's .venv can't load rclpy, so this small node runs
+with the system Python and writes words on stdout, which go into pick_loop.py's stdin:
+
+    cd box_picking/v1
+    PY=../../vlm/molmo2-box-picking/.venv/bin/python
+    (source /opt/ros/humble/setup.bash && /usr/bin/python3 robot_done.py) | $PY pick_loop.py --ros --check v1
+
+Once the robot's arm is back after a pick, it writes:
+    done    the pick is over, the arm is out of view: the loop checks the pick (check v1: new frames
+            against the frames from before the pick)
+    pick    then the loop takes its next look at once (not after the 3 s the result stays on screen),
+            so its "before" frames are taken before the robot's arm goes out again: the robot's
+            PICK ALL starts the next pick within a few seconds, without waiting for the PC
+
+"The arm is back" is the first of: checking (the arm is back at pre_pick and the robot's own check
+runs), pick_complete, pick_failed: ..., pick_unverified: ..., retrying: ..., and only after
+"picking" was seen (the arm really went out), so an old latched status never counts, and a pick
+refused before the arm moved (unreachable, no target) is not checked. Every status goes to stderr.
+
+The check compares the picture pixel by pixel: the camera must not move between the PC's look and
+the arm's return (a moved camera reads "can't tell: camera moved"). The PC's target is its own
+choice; the robot's is Beast's: when they differ (e.g. after T on the PC, or a box the robot
+skipped), the check judges the PC's box, not the one the robot took.
+
+Tried live on 18 Nov 2026 with the robot's PICK ALL: on the picks where both chose the same box, the
+check agreed with the robot (98.5% and 99.5% of the box's place gone, no other box disturbed).
+"""
+import argparse
+import os
+import sys
+import time
+
+import rclpy
+import rclpy.executors
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import String
+
+ARM_BACK = ("checking", "pick_complete", "pick_failed", "pick_unverified", "retrying")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--status", default="/beast_arm/arm_action/status", help="the robot's pick status topic")
+    ap.add_argument("--no-look", action="store_true",
+                    help="write only 'done': the loop then looks again when the result has been on screen for 3 s")
+    args = ap.parse_args()
+
+    rclpy.init()
+    node = rclpy.create_node("pc_pick_check_listener")
+    qos = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+    arm_out = [False]                   # "picking" seen since the last "done"
+
+    def on_status(msg):
+        s = msg.data.strip()
+        print(f"[robot {time.strftime('%H:%M:%S')}] {s}", file=sys.stderr, flush=True)
+        word = s.split(":")[0].split()[0] if s else ""
+        if word == "picking":
+            arm_out[0] = True
+        elif word in ARM_BACK and arm_out[0]:
+            arm_out[0] = False
+            print(f"[robot] the arm is back ({s}): checking the pick", file=sys.stderr, flush=True)
+            try:
+                print("done" if args.no_look else "done\npick", flush=True)
+            except BrokenPipeError:              # the pick loop has closed: stop quietly
+                os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())   # no error at exit either
+                print("[robot] the pick loop has closed: stopping", file=sys.stderr, flush=True)
+                raise SystemExit(0)
+
+    node.create_subscription(String, args.status, on_status, qos)
+    print(f"listening to {args.status} (nothing is sent to the robot)", file=sys.stderr, flush=True)
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+        pass
+
+
+if __name__ == "__main__":
+    main()

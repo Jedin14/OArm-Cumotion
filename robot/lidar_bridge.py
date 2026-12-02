@@ -258,6 +258,41 @@ def camera_covers(pts, depth, K, R, t, tol=0.04, behind=None, edge_px=0, front=N
     return out
 
 
+def camera_measured(pts, depth, K, R, t):
+    """Bool mask (N) of the points that fall in the depth camera's picture where it
+    MEASURED a depth (not borrowed, not a hole) -- the ones it can judge. The rest are
+    'blind' to it: outside its picture, and in its holes -- among them the D455's invalid
+    band along the left edge (stereo: ~45 px of the aligned picture have no depth at all
+    at 0.45 m, 2026-11-24)."""
+    out = np.zeros(len(pts), bool)
+    if not len(pts) or depth is None:
+        return out
+    pc = np.asarray(pts, float) @ R.T + t
+    z = pc[:, 2]
+    idx = np.where(np.isfinite(pc).all(axis=1) & (z > 0.15))[0]
+    if not len(idx):
+        return out
+    u = K[0, 0] * pc[idx, 0] / z[idx] + K[0, 2]
+    v = K[1, 1] * pc[idx, 1] / z[idx] + K[1, 2]
+    h, w = depth.shape
+    inside = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+    idx, uu, vv = idx[inside], u[inside].astype(int), v[inside].astype(int)
+    out[idx] = depth[vv, uu] > 0.15
+    return out
+
+
+def blind_doubtful(near, far, min_n, ratio):
+    """Bool mask: points the camera cannot judge that the LiDAR is not sure of either --
+    fewer than min_n points at their range along their view line, or not ratio times as
+    many there as beyond them (light that got farther along the same line says the
+    nearer point is fog). The usual test is min 4, ratio 2: where the camera checks,
+    that is enough; where it cannot, fog got through (2026-11-24: voxels 11-17 cm in
+    front of the leftmost boxes, in the camera's blind band, blocked every way in)."""
+    near = np.asarray(near)
+    far = np.asarray(far)
+    return (near < int(min_n)) | (near < float(ratio) * far)
+
+
 def fill_holes(depth, px):
     """The depth picture with each hole (0) given the NEAREST depth within px pixels
     around it (still 0 where there is none), NEGATIVE: borrowed, not measured there --
@@ -351,6 +386,11 @@ class SteadyFilter:
         end = np.searchsorted(allc, keys[idx] * 100.0 + 99.0, 'right')
         near, far = hi - lo, end - hi
         keep[idx] = (near >= self.min_n) & (near >= 2 * far)
+        # (per point: the points at its range along its view line, and beyond it -- the
+        # stricter test for the points the camera cannot judge reads them)
+        self.near = np.zeros(len(xyz), np.int64)
+        self.far = np.zeros(len(xyz), np.int64)
+        self.near[idx], self.far[idx] = near, far
         return keep, keys
 
 
@@ -566,8 +606,12 @@ class LidarBridge(Node):
         # only true points: none while the LiDAR fails a check; never one the camera sees through
         p('drop_seen_through', True)
         # the L2's own 'cover dirty' share. 2026-11-12: at 18.5 its near field was a shell of
-        # false points (3% agreed with the camera); wiped, it sits at 8-11 and 55% agree
-        p('max_dirty_pct', 15.0)
+        # false points (3% agreed with the camera); wiped, it sits at 8-11 and 55% agree.
+        # 2026-11-24 20:17: 24-25% right after a cleaning -- 15% of its returns are 13-23 cm
+        # below it, the mount and the robot's own shoulders (the user: "it is caused by the
+        # mounting"), which the L2 counts as dirt. 15 -> 30; the camera's agreement check
+        # (min_agree) stays the real guard, and the self-filter takes the robot out.
+        p('max_dirty_pct', 30.0)
         # once ok it stays ok until clearly worse (no flicker at a limit): dirty above
         # max_dirty_pct + dirty_slack, agreement below min_agree - agree_slack
         p('dirty_slack', 2.0)
@@ -631,6 +675,14 @@ class LidarBridge(Node):
         # no specks in the air (2026-11-16: single voxels floating in front of the boxes
         # blocked the arm's straight lines in): a point goes on only with at least
         # density_min others within density_radius among the last density_window s
+        # the points the camera cannot judge (outside its picture, in its holes and its
+        # invalid left band): kept only if the LiDAR itself is sure -- blind_min points at
+        # the range along the view line and blind_ratio times as many as beyond it (fog: the
+        # light got farther along the same line). 2026-11-24: fog in front of the leftmost
+        # boxes, in the camera's blind band, blocked every way in. Off: as before
+        p('blind_strict', True)
+        p('blind_min', 8)
+        p('blind_ratio', 6.0)
         p('density_filter', True)
         p('density_radius', 0.03)
         p('density_min', 8)                 # (replayed 2026-11-16: specks 134 -> 52, 10% of points)
@@ -721,6 +773,10 @@ class LidarBridge(Node):
         self.create_timer(1.0 / max(0.2, float(self.get_parameter('merged_rate').value)),
                           self.publish_merged, callback_group=cb)
         self.create_timer(30.0, self.add_housing, callback_group=cb)
+        # the last 2 s of points with why each was kept or not, for a look afterwards
+        # (the pick stack asks when a reach check is blocked by the map, 2026-11-24)
+        from std_srvs.srv import Trigger
+        self.create_service(Trigger, '/lidar/dump', self.on_dump, callback_group=cb)
         self.create_timer(3.0, self._first_housing, callback_group=cb)
         self.get_logger().info(
             f'{topic} -> /lidar/cloud ({self.frame}); mount {self.parent} -> {self.frame} at '
@@ -959,6 +1015,17 @@ class LidarBridge(Node):
             if not self.get_parameter('drop_seen_through').value:
                 through = np.zeros(len(p), bool)
                 hide = hide if self.get_parameter('camera_first').value else through
+        # the points the camera cannot judge: the LiDAR must be sure of them by itself
+        blind = near_ok.copy() if view is None else (near_ok & ~camera_measured(
+            p, view[0], view[1], view[2], view[3]))
+        doubtful = np.zeros(len(p), bool)
+        if self.get_parameter('blind_strict').value and getattr(self.steady, 'near', None) is not None \
+                and len(self.steady.near) == len(p):
+            doubtful = blind & real & blind_doubtful(
+                self.steady.near, self.steady.far, int(self.get_parameter('blind_min').value),
+                float(self.get_parameter('blind_ratio').value))
+            real = real & ~doubtful
+        self.blind_dropped = int(doubtful.sum())
         in_work = near_ok & in_box(p, self.box)
         errs = np.zeros(0)
         if view is not None and self.get_parameter('range_trim').value:
@@ -982,6 +1049,13 @@ class LidarBridge(Node):
             lone[idx[counts < int(self.get_parameter('density_min').value)]] = True
             real = real & ~lone
             keep = keep & ~lone
+        with self.lock:
+            self.dump_hist = [d for d in getattr(self, 'dump_hist', []) if now - d[0] < 2.0]
+            self.dump_hist.append((now, p.astype(np.float32), {
+                'near': getattr(self.steady, 'near', np.zeros(len(p))).astype(np.int16),
+                'far': getattr(self.steady, 'far', np.zeros(len(p))).astype(np.int16),
+                'steady': steady, 'own': own, 'hide': hide, 'through': through,
+                'blind': blind, 'doubtful': doubtful, 'keep': keep}))
         reach_n = int((real & ~through & in_box(p, self.reach)).sum())
         # passed on only while the LiDAR is trusted (the last status ok): otherwise nothing
         show = self.trusted
@@ -1180,6 +1254,39 @@ class LidarBridge(Node):
         self.pub_merged.publish(make_cloud(np.concatenate(parts), self.parent,
                                            self.get_clock().now().to_msg(),
                                            np.concatenate(colours)))
+
+    DUMP_KEEP = 20
+
+    def on_dump(self, req, res):
+        """Save the last 2 s of the LiDAR's points (mount_parent's frame) with their flags
+        (near / far counts along the view line, steady, own, camera-hidden, seen through,
+        blind to the camera, doubtful, kept) and the camera's depth view, to
+        native/logs/lidar_dump/; the oldest beyond DUMP_KEEP removed."""
+        with self.lock:
+            hist = list(getattr(self, 'dump_hist', []))
+        if not hist:
+            res.success, res.message = False, 'no LiDAR points in the last 2 s'
+            return res
+        out = {'p': np.concatenate([h[1] for h in hist]),
+               't': np.concatenate([np.full(len(h[1]), h[0] - hist[-1][0]) for h in hist])}
+        for k in hist[-1][2]:
+            out[k] = np.concatenate([np.asarray(h[2][k]) for h in hist])
+        view = self.depth_view()
+        if view is not None:
+            out['depth'], out['K'], out['R'], out['t_cam'] = (np.asarray(v) for v in view)
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              'native', 'logs', 'lidar_dump')
+        try:
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, time.strftime('lidar_%Y-%m-%d_%H%M%S.npz'))
+            np.savez_compressed(path, **out)
+            for old in sorted(f for f in os.listdir(folder) if f.endswith('.npz'))[:-self.DUMP_KEEP]:
+                os.remove(os.path.join(folder, old))
+        except OSError as exc:
+            res.success, res.message = False, f'not saved: {exc}'
+            return res
+        res.success, res.message = True, path
+        return res
 
     # -- the housing, in the planning scene ------------------------------------------
 

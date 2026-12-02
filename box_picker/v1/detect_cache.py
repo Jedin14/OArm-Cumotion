@@ -94,6 +94,7 @@ def main():
     ap.add_argument("--redo", action="store_true", help="run again on frames already saved")
     ap.add_argument("--cartons", action="store_true",
                     help="only add the cartons to frames saved without them (the boxes stay as saved)")
+    ap.add_argument("--scoring", help="a fine-tuned scoring part next to SAM's own (scoring.py)")
     args = ap.parse_args()
     labels = json.loads((args.recording / "labels.json").read_text())["frames"]
     out = HERE / "cache" / args.recording.name
@@ -109,6 +110,9 @@ def main():
     from box_masks import BoxFinder
     from carton import find_cartons, keep_image
     finder = BoxFinder("box", args.score)
+    if args.scoring:
+        from scoring import add_tuned_scoring
+        add_tuned_scoring(finder, args.scoring)
     keep_image(finder)
     t0 = time.time()
     for n, stem in enumerate(todo, 1):

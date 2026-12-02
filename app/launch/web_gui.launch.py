@@ -7,6 +7,7 @@ the box model (box_model_node.py).
     ros2 launch launch/web_gui.launch.py click:=true        # click-only: no box model
     ros2 launch launch/web_gui.launch.py order:=v2          # the box model takes the leftmost free box
     ros2 launch launch/web_gui.launch.py drop_velocity:=0.5 drop_hold:=1.5   # gentler drop
+    ros2 launch launch/web_gui.launch.py prefer_top:=true   # narrow fronts -> TOP again (pre 2026-11-26)
 
 The robot itself comes up first: native/run_launch_everything.sh.
 """
@@ -32,12 +33,15 @@ def generate_launch_description():
                                          'held_velocity', 'top_x_offset'))
     top_near, top_far, top_right, top_left = (
         LaunchConfiguration(n) for n in ('top_near', 'top_far', 'top_right', 'top_left'))
+    prefer_top = PythonExpression(["'--prefer-top' if '", LaunchConfiguration('prefer_top'),
+                                   "'.lower() == 'true' else '--no-prefer-top'"])
     gui = ['python3', os.path.join(APP, 'web_gui.py'), '--host', host, '--port', port,
            '--approach', approach, '--pick-tool', tool,
            '--walls-edges', edges, '--walls-ahead', ahead,
            '--drop-velocity', drop_velocity, '--correct-speed', correct_speed,
            '--drop-hold', drop_hold, '--held-velocity', held_velocity,
-           '--top-x-offset', top_x_offset, '--top-zone', top_near, top_far, top_right, top_left]
+           '--top-x-offset', top_x_offset, '--top-zone', top_near, top_far, top_right, top_left,
+           prefer_top]
     env = {'PYTHONPATH': APP + os.pathsep + os.environ.get('PYTHONPATH', ''),
            'PYTHONUNBUFFERED': '1'}
     return LaunchDescription([
@@ -89,6 +93,12 @@ def generate_launch_description():
         DeclareLaunchArgument('drop_hold', default_value='1.0',
                               description='seconds at the drop pose with the vacuum off, for the '
                                           'box to let go'),
+        DeclareLaunchArgument('prefer_top', default_value='false',
+                              description="false (2026-11-26) = the box picker's face is final: a "
+                                          'FRONT stays a FRONT however narrow (a fallen 110 x 45 '
+                                          'box went to its top at the edge of reach); true = a '
+                                          'front of 45 mm or less on a deep box is picked by its '
+                                          'TOP (pick_stack._narrow_front_to_top, 2026-10-29)'),
         DeclareLaunchArgument('top_faces', default_value='false',
                               description="the box picker's face rule (box_picker/src/pick_rules.py): "
                                           'false = a box on a box by its front (a top only when '

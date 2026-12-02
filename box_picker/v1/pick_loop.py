@@ -2,9 +2,9 @@
 One program, one camera (only one program can open the D455).
 
 Copied from vlm/molmo2-box-picking/pick_loop.py (2026-11-16); the only change is which box is picked:
-v1's grid order (grid_order.py, through grid_detector.py): fallen boxes first (by their largest face,
-usually the top), then the front layer, top row first, each row left to right (by the front face),
-then the next layer back. The target event carries v1's extra fields: "fallen", "cell" [layer, row,
+v1's grid order (grid_order.py, through grid_detector.py): fallen boxes first, then the front layer,
+top row first, each row left to right, then the next layer back. Each box by its front when the
+suction cup fits on it, else by its top (24 Nov 2026; the cup's diameter: ADVANCED tab, U). The target event carries v1's extra fields: "fallen", "cell" [layer, row,
 column], "box_size_mm" and the "next" picks; the old fields are unchanged, so the robot side is the same.
 --replay plays a recording instead of the camera, to try the loop without one.
 
@@ -46,9 +46,13 @@ unchanged: from this folder, else from ../../Pick Check/. Without it (the v2 rob
 check v2 is there.
 
 stdin, one line at a time (the robot, or you):
-    done | done held | done empty   the pick is over, the arm out of view: check it (held / empty: what
-                                    the gripper says, so a box that left its place but isn't held is "dropped").
-                                    Check v2: not needed, ignored
+    picking                         robot_done.py: the robot has started a new pick cycle. The loop then
+                                    knows that any later "done ..." belongs to THIS cycle (a "done" before
+                                    the next "picking" is from a previous one and is discarded).
+    done | done <outcome>           the pick is over: check it. <outcome> is the robot's own verdict word
+                                    (picked / missed / moved / dropped / unverified) from arm_action; the
+                                    loop then uses it as the final truth over the camera's. No second word
+                                    (or "unverified"): fall back to the camera's verdict.
     pick                            choose a new target now
     reset                           forget the boxes passed over (T)
     quit
@@ -68,6 +72,9 @@ stdout carries only JSON events, one a line; everything else goes to stderr:
                                      target is that top (pick_rules.py, a last resort). The robot
                                      still picks it; this tells a person. Once per box.
     {"event": "no_target", "pick": n}
+    {"event": "flag", "pick": n, "reason": "can't grip: front ... smaller than the suction cup ...", "photo": ...}
+                                     the next box's front is narrower than the cup and its top isn't seen:
+                                     no pick, a person is told (once for that box); it looks again every 3 s
     {"event": "no_target", "pick": n, "reason": "box size not set"}
                                      no box size (the robot's /beast_arm/held_object/fixed_size through
                                      the bridge, or --box-size H W D): no pick; asked again every 3 s
@@ -81,9 +88,14 @@ Keys in the window (for testing without the robot), also buttons on the panel's 
                depth (snapshots/), N new target now (new frames), R forget the boxes passed over,
                W check v1 (robot says done) / v2 (camera watches; looks again), − / + frames per target,
                SAM confidence (--score) and frames per pick success (from the next one on);
+               K SAM's confidence on the picture (each box's score; grey: outlines under the cut-off,
+               not used; turns on V), P type SAM's prompt ("box"; e.g. "white box"; Enter, Esc cancels):
+               both from the next look on (N looks again now);
                BOX SIZE: B type this PC's box size (height width depth mm, then Enter; Esc cancels),
                G use the robot's (/beast_arm/held_object/fixed_size) or this PC's. From the next look on.
                No box size: no pick
+               SUCTION CUP: U type its diameter in mm (Enter; Esc cancels), kept in loop_settings.json
+               for the next start (default 15 mm, or --gripper MM). A front narrower than it: the top
 
 Usage (from box_picking/v1/; the Python is the old folder's, which has SAM 3.1):
     PY=../../vlm/molmo2-box-picking/.venv/bin/python
@@ -127,17 +139,64 @@ import pick_watch as pw
 
 RETRIES = 2              # a box that still isn't picked after this many retries is flagged (and still tried)
 RESULT_S = 3.0           # a result stays on screen this long before the next target
+MIN_SHOW_S = 1.5         # minimum: the robot's "done ...\npick" (two lines, back to back) used to let
+                         # "pick" cut this short and the result flashed by too fast to read (29 Nov 2026
+                         # user report: "status is not showing after picked or missed"). "pick" that
+                         # lands within MIN_SHOW_S waits for this instead of transitioning at once.
 # The ADVANCED tab's - / + settings: label, lowest, highest, step
+# The fine-tuned box scoring in use (box_picking/finetune, 23 Nov 2026): on by default, --scoring none turns it off.
+# 23 Nov: try6 = box scoring and presence trained with two more frames of white boxes with two slots (blue).
+# The fallback: try5_presence_scoring.pt (before them), or try3_e5_scoring.pt (box scoring only; git tag
+# fallback-try3-20261123). Give --scoring the full path: run_pick_loop.sh starts this from box_picking/v1.
+SCORING = Path(__file__).resolve().parent.parent / "finetune" / "weights" / "try6_presence_scoring.pt"
+# A box kept with a SAM score under this is close to the cut-off (0.4): said, and the look's frames are kept in
+# LOW_DIR for the next retraining (23 Nov 2026: slot scene, 97 frames, the weakest box 0.41 at worst).
+LOW_SCORE = 0.5
+LOW_DIR = Path(__file__).resolve().parent.parent / "finetune" / "data" / "low"
+# The suction cup's diameter, mm (24 Nov 2026: a sample until the robot sends it over ROS). A box is gripped by
+# its front only if the cup fits on it, else by its top. Typed in the window (U), it is kept in SETTINGS.
+GRIPPER_MM = 15.0
+SETTINGS = Path(__file__).resolve().parent / "loop_settings.json"
 FRAMES = {"frames": ("Frames per target", 1, 15, 1), "check_frames": ("Frames per pick success", 1, 10, 1),
           "score": ("SAM confidence", 0.2, 0.9, 0.05)}
 CANT_TELL = 3            # this many "can't tell" in a row for one pick: choose the target again
+UNVERIFIED_CAMERA_GRACE_S = 5.0  # once the robot says 'unverified', wait this long for the camera to decide
+                                 # before finalising as UNVERIFIED. The camera's verdict often arrives shortly
+                                 # after the arm leaves; without this grace, pick_loop would sit silent forever
+                                 # when neither the robot nor the camera has decided (27 Nov 2026 pick 43:
+                                 # robot said 'pick_unverified: blocked', camera never decided -> hung on
+                                 # 'waiting for the robot' until Ctrl+C).
+VERDICT_WAIT_FOR_DONE_S = 35.0   # once the robot is back (arm_back) and the camera's call is NOT
+                                 # confident (missed / camera_moved), wait this long for the robot's
+                                 # own verdict before falling back to the camera. 35 s covers the
+                                 # observed ~32 s pick_unverified delay that today's robot takes
+                                 # between arm_back and its verdict word. Confident camera calls
+                                 # (picked / moved / dropped) finalise AT ONCE and ignore this
+                                 # timeout. The wait is timed from max(camera_outcome_t, arm_back_t)
+                                 # -- NOT from camera_outcome_t alone -- because the robot's own
+                                 # internal check only begins at arm_back; timing from the earlier
+                                 # camera decision made the wait window zero-overlap the robot's
+                                 # check and committed to the camera's wrong call just as the robot
+                                 # was starting (28 Nov 2026 pick 3 fallen box: camera "missed" at
+                                 # ~15:12:36, arm_back at 15:12:51, pick_unverified->picked at
+                                 # 15:13:23; the old 15 s wait from the camera fired AT arm_back,
+                                 # so pick 3 was called MISSED although it was PICKED).
+                                 # on the "done <outcome>" line (picked / missed / moved / dropped / unverified)
+                                 # before finalising. The robot's own check (its arm_action word) is the ground
+                                 # truth -- the live /beast_arm/status's `held` field tracks the arm's POSE, not
+                                 # whether a box is actually gripped, and reading it as truth called failed picks
+                                 # SUCCESS (26 Nov 2026: pick 31 and pick 3 try 2). 60 s covers the robot's
+                                 # drop-and-return time; if nothing arrives, the camera's verdict stands.
 # Check v2 (pick_watch.py, the camera watches the pick): title, why, colour (BGR) of each result
 V2_RESULT = {"picked": ("PICK SUCCESS", "the box left its spot and the camera's view", (0, 200, 0)),
              "missed": ("PICK FAILED: MISSED", "the arm came and went, the box is still there", (0, 0, 255)),
              "moved": ("PICK FAILED: BOX MOVED", "the box was knocked or dragged, not picked", (0, 0, 255)),
              "dropped": ("PICK FAILED: DROPPED", "the box was lifted but fell back into the carton", (0, 0, 255)),
              "camera_moved": ("CAN'T TELL: CAMERA MOVED", "most of the view changed since before the pick",
-                              (0, 165, 255))}
+                              (0, 165, 255)),
+             "unverified": ("CAN'T TELL: UNVERIFIED",
+                            "the robot couldn't tell and the camera's view was blocked -- check the carton",
+                            (0, 165, 255))}
 WINDOW = "pick loop"
 
 
@@ -259,6 +318,12 @@ def main():
     ap.add_argument("--check-frames", type=int, default=3, help="new frames the pick check compares with before")
     ap.add_argument("--score", type=float, default=0.4,
                     help="SAM's confidence needed to count as a box (thin standing boxes score 0.45-0.6)")
+    ap.add_argument("--scoring", default=str(SCORING),
+                    help="a fine-tuned scoring part (box_picking/finetune/weights/*_scoring.pt): each outline gets "
+                         "the higher of SAM's own score and its (scoring.py). Default: the one in use, when it is "
+                         "there; 'none': SAM's own scores only")
+    ap.add_argument("--prompt", default="box",
+                    help='what SAM is asked to find (ADVANCED tab: P); e.g. "white box" for plain white boxes')
     ap.add_argument("--no-window", action="store_true", help="no window: stdin / stdout only")
     ap.add_argument("--replay", metavar="RECORDING", help="no camera: play a recording's frames instead (for testing)")
     ap.add_argument("--replay-fps", type=float, default=1.0, help="--replay: recorded frames per second (default 1)")
@@ -275,6 +340,9 @@ def main():
                     help="the boxes' height, width and depth in mm, instead of the robot's "
                          "(/beast_arm/held_object/fixed_size, through the bridge): for the USB camera or --replay. "
                          "No box size: no pick")
+    ap.add_argument("--gripper", type=float, metavar="MM",
+                    help=f"the suction cup's diameter in mm (default: the one typed last in the window, kept in "
+                         f"{SETTINGS.name}, else {GRIPPER_MM:.0f}). A box by its front only if the cup fits on it")
     args = ap.parse_args()
     if args.check is None:
         args.check = "v1" if args.replay and pc else "v2"
@@ -285,7 +353,11 @@ def main():
     from faces import up_from_accel, up_from_pitch
     from grid_detector import GridDetector
     from rgbd import ReplayCamera, open_camera, save
-    detector = GridDetector(score=args.score, carton_check=not args.no_carton)
+    if args.scoring in ("none", "") or not Path(args.scoring).is_file():
+        if args.scoring not in ("none", ""):
+            print(f"scoring: {args.scoring} is not there; SAM 3.1's own scores", flush=True)
+        args.scoring = None
+    detector = GridDetector(score=args.score, prompt=args.prompt, carton_check=not args.no_carton, scoring=args.scoring)
     cam = ReplayCamera(args.replay, args.replay_fps, args.replay_from) if args.replay else open_camera(args.ros)
 
     def tilt():
@@ -315,12 +387,20 @@ def main():
     tab, depth_on, picker_on, snap = "pick", False, False, ""
     # The box size set on this PC (ADVANCED tab: B types it, G switches robot / this PC), else the robot's.
     boxsize = {"pc": list(args.box_size) if args.box_size else None, "use_pc": bool(args.box_size), "typing": None}
+    prompt = {"typing": None}                   # P: SAM's prompt being typed
+    # The suction cup's diameter (U types it; kept in SETTINGS), mm; None: not set -> no pick
+    try:
+        kept = json.loads(SETTINGS.read_text()).get("gripper_mm")
+    except (OSError, ValueError):
+        kept = None
+    gripper = {"mm": args.gripper or kept or GRIPPER_MM, "typing": None}
 
     def order_tab():
         """The ORDER tab's panel: v1's order from the last look."""
         rows = [("label", "WHICH BOX FIRST (V1)"),
-                ("small", "Fallen boxes first, by their top. Then layer 1 (the front): the top row first, "
-                          "each row left to right, by the front. Then the next layer back.")]
+                ("small", "Fallen boxes first. Then layer 1 (the front): the top row first, each row left to "
+                          "right. Then the next layer back. Each box by its front if the suction cup "
+                          f"({gripper['mm'] or '?'} mm) fits on it, else by its top.")]
         res = detector.res
         if res is None:
             return rows + [None, ("text", "No look yet.")]
@@ -347,18 +427,26 @@ def main():
         return [("label", "VIEW"),
                 ("button", "D", "Depth picture", "on" if depth_on else "off", depth_on),
                 ("button", "V", "Picker's view: all boxes", "on" if picker_on else "off", picker_on),
-                ("button", "S", "Save colour + depth", snap),
-                None, ("label", "PICKER"),
+                ("button", "K", "SAM confidence on the picture", "on" if detector.show_scores else "off",
+                 detector.show_scores),
+                # (S, save colour + depth, works in every tab; no row here, so the panel fits the window)
+                ("label", "PICKER"),
                 ("button", "N", "Look again (new frames)", ""),
                 ("setting", "frames", FRAMES["frames"][0], str(args.frames), False),
                 ("setting", "score", FRAMES["score"][0], f"{args.score:.2f}", False),
-                None, ("label", "PICK CHECK"),
+                ("button", "P", "SAM prompt · type it",
+                 prompt["typing"] + "_" if prompt["typing"] is not None else f'"{detector.finder.prompt}"'),
+                ("label", "PICK CHECK"),
                 *([("button", "W", "Check", "v2: camera watches" if args.check == "v2" else "v1: robot says done",
                     args.check == "v2"),
                    ("setting", "check_frames", FRAMES["check_frames"][0], str(args.check_frames), False)]
                   if pc else [("text", "Check v2: the camera watches the pick")]),
-                None, ("label", "BOX SIZE, H × W × D MM (NONE: NO PICK)"),
-                ("button", "B", "Type it · G: robot/PC", box_value())]
+                # (one heading for both sizes: a second one pushed the cup's row under the tally)
+                ("label", "SIZES, MM (NONE: NO PICK)"),
+                ("button", "B", "Box · G: robot/PC", box_value()),
+                ("button", "U", "Suction cup diameter",
+                 gripper["typing"] + "_" if gripper["typing"] is not None else
+                 "not set" if not gripper["mm"] else f"{gripper['mm']:g} mm")]
 
     def box_value():
         """The box size row's value: what is being typed, or the size used and where from."""
@@ -395,6 +483,20 @@ def main():
             sized = True
         cv2.imshow(WINDOW, canvas)
         k = cv2.waitKey(1) & 0xFF
+        if prompt["typing"] is not None and k != 255:     # typing SAM's prompt: letters, Backspace, Enter, Esc
+            if k in (13, 10):
+                text = " ".join(prompt["typing"].split())
+                if text:
+                    detector.finder.prompt = args.prompt = text
+                    log(f'SAM prompt: "{text}" (from the next look; N looks again now)')
+                prompt["typing"] = None
+            elif k == 27:
+                prompt["typing"] = None
+            elif k in (8, 127):
+                prompt["typing"] = prompt["typing"][:-1]
+            elif 32 <= k < 127 and len(prompt["typing"]) < 40:
+                prompt["typing"] += chr(k)
+            return ""
         if boxsize["typing"] is not None and k != 255:    # typing the box size: digits, space, Backspace, Enter, Esc
             if k in (13, 10):
                 try:
@@ -405,7 +507,7 @@ def main():
                     boxsize["pc"], boxsize["use_pc"] = v, True
                     log(f"box size set on this PC: {v[0]:.0f} high x {v[1]:.0f} wide x {v[2]:.0f} deep mm")
                 else:
-                    log(f"box size not understood ({box['typing']!r}): type height width depth in mm, e.g. 125 125 54")
+                    log(f"box size not understood ({boxsize['typing']!r}): type height width depth in mm, e.g. 125 125 54")
                 boxsize["typing"] = None
             elif k == 27:
                 boxsize["typing"] = None
@@ -413,6 +515,29 @@ def main():
                 boxsize["typing"] = boxsize["typing"][:-1]
             elif chr(k) in "0123456789 .,":
                 boxsize["typing"] += chr(k)
+            return ""
+        if gripper["typing"] is not None and k != 255:    # typing the cup's diameter: digits, Backspace, Enter, Esc
+            if k in (13, 10):
+                try:
+                    v = float(gripper["typing"].replace(",", "."))
+                except ValueError:
+                    v = 0.0
+                if v > 0:
+                    gripper["mm"] = v
+                    try:
+                        SETTINGS.write_text(json.dumps({"gripper_mm": v}) + "\n")
+                    except OSError as exc:
+                        log(f"could not keep it in {SETTINGS}: {exc}")
+                    log(f"suction cup: {v:g} mm across (from the next look on; kept for the next start)")
+                else:
+                    log(f"suction cup size not understood ({gripper['typing']!r}): type its diameter in mm, e.g. 15")
+                gripper["typing"] = None
+            elif k == 27:
+                gripper["typing"] = None
+            elif k in (8, 127):
+                gripper["typing"] = gripper["typing"][:-1]
+            elif chr(k) in "0123456789.,":
+                gripper["typing"] += chr(k)
             return ""
         key = "q" if k == 27 else chr(k).lower() if 0 < k < 128 else clicks.popleft() if clicks else ""
         if key == "a":                                # the next tab
@@ -427,6 +552,17 @@ def main():
         elif key == "w" and pc is not None:
             args.check = "v2" if args.check == "v1" else "v1"
             log(f"pick check: {args.check} ({'the camera watches the pick' if args.check == 'v2' else 'the robot says done'})")
+        elif key == "k":                              # SAM's confidence on the picture (and the picker's view)
+            detector.show_scores = not detector.show_scores
+            picker_on = picker_on or detector.show_scores
+            log("SAM confidence on the picture: " + ("on (from the next look; N looks again now)"
+                                                    if detector.show_scores else "off"))
+        elif key == "p":                              # type SAM's prompt
+            prompt["typing"] = ""
+            tab = "advanced"
+        elif key == "u":                              # type the suction cup's diameter
+            gripper["typing"] = ""
+            tab = "advanced"
         elif key == "b":                              # type this PC's box size
             boxsize["typing"] = ""
             tab = "advanced"
@@ -490,6 +626,7 @@ def main():
     failed, attempt = None, 0    # the last target that wasn't picked, and how many tries it has had
     size_missing, no_size = None, ""    # no box size given: no pick (see given_size); None: not looked yet
     size_missing_last = None             # the size (and where from) last used: logged when it changes
+    cup_missing = False                  # no suction cup size: no pick (said once)
 
     def given_size():
         """((height, width, depth) mm, where from) or (None, None): this PC's (ADVANCED tab, or
@@ -504,9 +641,23 @@ def main():
     outcomes = []                # the check's outcome for each try on the current box
     cant_tell_run = 0            # "can't tell" results in a row for the current pick
     shown_until, result_img, check_img, picker_img, target_line = 0.0, None, None, None, ""
+    no_target_img = None                        # K on and no target: the picker's picture with SAM's scores
     picked_n, failed_n, flag_n = 0, 0, 0   # the tally
     flag_tries = 0               # the result screen: tries when a flag was just raised (0: none)
+    no_grip_said = None          # the box last flagged as one the cup can't grip (its bbox): flagged once
     history = []                 # the last picks for the window: (close-up, colour)
+    uses_picking_signal = False  # set True the first time robot_done.py sends "picking". From then on, a "done"
+                                 # word is accepted only after "picking" has been seen in the current cycle --
+                                 # so a late "done" for the previous pick (camera-only verdict beat it) cannot
+                                 # be read as this pick's arm-out signal. Latched per session: the user-typed
+                                 # mode (c key, no robot_done pipe) never sees "picking" and is unaffected.
+    picking_seen = True          # reset to (not uses_picking_signal) at each new pick cycle; set True on any
+                                 # "picking" word. A "done" is stale when uses_picking_signal and not picking_seen.
+    robot_phase = "idle"         # "idle" | "picking" | "arm_back": the robot's current phase of the pick, for
+                                 # the UI during long waits so the screen never looks silent.
+    min_shown_until = 0.0        # result stage: time.time() must pass this before a late-arriving "pick"
+                                 # can short-circuit the result-display (so the user actually sees it).
+    pick_asked = False           # result stage: "pick" was received; waiting for min_shown_until to transition.
     try:
         while True:
             try:
@@ -519,6 +670,11 @@ def main():
             if words[:1] == ["reset"]:
                 passed, failed = [], None
                 log("boxes passed over forgotten")
+            if words[:1] == ["picking"]:          # robot_done.py: a new pick cycle has begun
+                uses_picking_signal, picking_seen = True, True
+                robot_phase = "picking"
+            elif words[:1] == ["arm_back"]:       # robot_done.py: arm is back (checking), verdict pending
+                robot_phase = "arm_back"
             colour, depth = read()
 
             # ---- 1. PICK ------------------------------------------------------------------------
@@ -531,13 +687,22 @@ def main():
                     if not size_missing:
                         event({"event": "no_target", "pick": n + 1, "reason": "box size not set"}, events)
                         log(f"no box size ({no_size}): not picking")
-                    size_missing = True
+                    size_missing, no_target_img = True, None
                     stage, shown_until = "no_target", time.time() + RESULT_S
                     continue
                 elif size_missing is None or (size, size_from) != size_missing_last:
                     log(f"box size {size[0]:.0f} high x {size[1]:.0f} wide x {size[2]:.0f} deep mm ({size_from})")
                 size_missing_last = (size, size_from)
                 size_missing, no_size = False, ""
+                if not gripper["mm"]:             # no suction cup size: no pick (which face fits needs it)
+                    no_size = "Suction cup size not set" + (" (ADVANCED: U)" if window else ": give --gripper MM")
+                    if not cup_missing:
+                        event({"event": "no_target", "pick": n + 1, "reason": "suction cup size not set"}, events)
+                        log(f"{no_size}: not picking")
+                    cup_missing, no_target_img = True, None
+                    stage, shown_until = "no_target", time.time() + RESULT_S
+                    continue
+                cup_missing = False
                 show(colour, f"PICK {n + 1}: TAKING PICTURES", ui.BLUE,
                      [("label", "PICKER"), ("text", f"Taking {args.frames} new frames...")], 0, live=True)
                 flag_tries = 0
@@ -547,10 +712,11 @@ def main():
                 up = tilt()                                   # the tilt while these frames were taken
 
                 def find():
-                    r = detector.detect_frames(frames, cam.intr, up, avoid=passed, box_size=size)
-                    if r is None and passed:      # no box after the passed ones: back to the first
-                        passed.clear()
-                        r = detector.detect_frames(frames, cam.intr, up, box_size=size)
+                    r = detector.detect_frames(frames, cam.intr, up, avoid=passed, box_size=size,
+                                               gripper_mm=gripper["mm"])
+                    if r is None and passed and not (detector.res or {}).get("no_grip"):
+                        passed.clear()            # no box after the passed ones: back to the first
+                        r = detector.detect_frames(frames, cam.intr, up, box_size=size, gripper_mm=gripper["mm"])
                     return r, remember(detector, frames, r)
                 found = in_background(find, f"PICK {n + 1}: FINDING THE TARGET",
                                       [("label", "PICKER"), ("text", f"SAM 3.1 on {args.frames} frames...")])
@@ -564,6 +730,38 @@ def main():
                 d = session / f"pick_{n:02d}"
                 d.mkdir(exist_ok=True)
                 write(d, "before", frames)
+                low = sorted(round(b.score, 2) for b in (detector.last[1] if detector.last else ())
+                             if getattr(b, "score", None) is not None and b.score < LOW_SCORE)
+                if low:                                   # SAM unsure of a box it kept: keep the frames to train on
+                    import shutil
+                    kept = LOW_DIR / f"{session.name}_{d.name}"
+                    shutil.copytree(d, kept, dirs_exist_ok=True)
+                    event({"event": "low_score", "pick": n, "scores": low, "saved": str(kept)}, events)
+                    log(f"pick {n}: SAM was unsure of {len(low)} box(es) ({', '.join(f'{v:.2f}' for v in low)} < "
+                        f"{LOW_SCORE}): frames kept in {kept} for the next retraining")
+                no_target_img = None
+                if before is None and detector.show_scores and detector.last is not None:
+                    no_target_img = detector.annotate(frames[-1][0])     # K: what SAM saw, with its scores
+                    cv2.imwrite(str(d / "picker.jpg"), no_target_img)
+                no_grip = (detector.res or {}).get("no_grip") if before is None else None
+                if no_grip is not None:           # the next box can't be gripped: wait, and tell a person once
+                    nb = detector.last[1][no_grip["box"]]
+                    here = np.array(nb.bbox, float)
+                    if no_grip_said is None or np.abs(no_grip_said - here).max() > 30:
+                        img = detector.annotate(frames[-1][0])
+                        (session / "flags").mkdir(exist_ok=True)
+                        photo = session / "flags" / f"nogrip_{n:02d}_target.jpg"
+                        cv2.imwrite(str(photo), img)
+                        event({"event": "flag", "pick": n, "reason": "can't grip: " + no_grip["why"],
+                               "photo": str(photo)}, events)
+                        log(f"pick {n}: FLAG: can't grip the next box ({no_grip['why']}): waiting; photo {photo}")
+                        flag_n += 1
+                    event({"event": "no_target", "pick": n, "reason": "can't grip: " + no_grip["why"]}, events)
+                    no_grip_said = here
+                    no_target_img = detector.annotate(frames[-1][0])
+                    stage, shown_until = "no_target", time.time() + RESULT_S
+                    continue
+                no_grip_said = None
                 if before is None:
                     why = carton_line(detector.res)[0] if detector.res is not None else ""
                     event({"event": "no_target", "pick": n, "carton": carton.summary(
@@ -582,7 +780,9 @@ def main():
                 target_crop = ui.close_up(before.colour, before)
                 event({"event": "target", "pick": n, "attempt": attempt, "target": result}, events)
                 target_line = (f"Pick {n} (try {attempt}): {where(result)}, by its {result['approach']}"
-                               f"  x {result['x_m']:+.3f}  y {result['y_m']:+.3f}  z {result['z_m']:.3f} m"
+                               f"  x {result['x_m']:+.3f}  y {result['y_m']:+.3f}  z {result['z_m']:.3f} m" +
+                               ("  roll {:+.0f} pitch {:+.0f} yaw {:+.0f} deg".format(*result["angles_deg"])
+                                if result.get("angles_deg") else "") +
                                f"  (tilt {np.degrees(np.arctan2(-up[2], -up[1])):.1f} deg)")
                 log(target_line)
                 if result.get("top_only") and attempt == 1:
@@ -596,17 +796,37 @@ def main():
                 watcher = pw.PickWatcher(box.pick, frames[detector.best_frame][1], box.mask,
                                          refs=[f[1] for i, f in enumerate(frames) if i != detector.best_frame],
                                          box_mm=size) if args.check == "v2" else None
-                watch_t0, arm_out, holding = time.time(), False, None
+                watch_t0, arm_out, robot_outcome = time.time(), False, None
+                camera_outcome, camera_outcome_t = None, None     # the camera's tentative verdict, held
+                                                                   # until the robot's "done <outcome>" word
+                                                                   # arrives or VERDICT_WAIT_FOR_DONE_S elapses
+                unverified_since = None                            # time the robot said 'unverified' with no
+                                                                   # camera verdict -- used to bound the wait
+                                                                   # for the camera before marking UNVERIFIED
+                arm_back_t = None                                  # time the robot sent 'arm_back' (i.e. when
+                                                                   # its own internal check started). The
+                                                                   # VERDICT_WAIT_FOR_DONE_S window is timed
+                                                                   # from THIS, not from camera_outcome_t.
+                picking_seen = not uses_picking_signal             # wait for the robot's "picking" word (once we
+                                                                   # know it sends one) before accepting a "done"
+                robot_phase = "idle"                               # for the UI: "idle" | "picking" | "arm_back".
+                                                                    # "idle" means we haven't heard anything from
+                                                                    # the robot for this cycle; the user sees it
+                                                                    # when the robot is slow to start
                 stage, cant_tell_run = "wait", 0
                 continue
             if stage == "no_target":
                 panel = [("title", "No target"), ("text", "No box the robot can pick right now.")]
-                if size_missing:
+                if no_size:
                     panel += [("text", no_size, ui.RED)]
+                elif no_grip_said is not None and (detector.res or {}).get("no_grip"):
+                    panel += [("text", "FLAG: can't grip the next box (red): " + detector.res["no_grip"]["why"]
+                               + ". Waiting for a person.", ui.RED)]
                 elif detector.res is not None and detector.res.get("carton") is not None:
                     panel += [("text", *carton_line(detector.res))]
                 panel += [None, ("label", "NEXT"), ("text", f"Looking again in {max(shown_until - time.time(), 0):.0f} s")]
-                key = show(colour, "NO TARGET", ui.GREY, panel, 0, live=True)
+                key = (show(no_target_img, "NO TARGET", ui.GREY, panel, 0) if no_target_img is not None
+                       else show(colour, "NO TARGET", ui.GREY, panel, 0, live=True))
                 if key == "q":
                     break
                 if key == "r":
@@ -641,8 +861,36 @@ def main():
                 if watcher is not None:                  # check v2: what the camera sees of the pick
                     st = watcher.status
                     panel += [None, ("label", "PICK CHECK: CAMERA WATCHES"), ("text", st[0].upper() + st[1:])]
-                key = show(colour, f"PICK {n}:  PICK IT" + (" (THE CAMERA WATCHES)" if watcher is not None
-                                                            else ", THEN SAY DONE"), ui.BLUE, panel, 1, target=True)
+                    # Show the robot's current phase during a long wait, so the panel is never silent.
+                    if uses_picking_signal:
+                        robot_say = {"idle":     "robot: waiting to start the pick",
+                                     "picking":  "robot: picking (arm is going to the box)",
+                                     "arm_back": "robot: arm back, running its own check"}.get(robot_phase, "")
+                        if robot_say:
+                            panel += [("text", robot_say)]
+                    if camera_outcome is not None and robot_outcome is None:   # waiting for the robot's verdict
+                        wait_from = max(camera_outcome_t, arm_back_t or camera_outcome_t)
+                        waited_s = time.time() - wait_from
+                        panel += [("text", f"camera says {camera_outcome}; waiting for the robot's verdict "
+                                           f"({waited_s:.0f} / {VERDICT_WAIT_FOR_DONE_S:.0f} s)", ui.ORANGE)]
+                # Provisional result banner: once the camera has decided but the robot's verdict is
+                # still pending, show the camera's call as the big banner right now -- same wording
+                # and colour as the final result stage -- so the user sees the status at once
+                # without waiting out the robot's own check (which for failures can take up to the
+                # full 35 s window; 30 Nov 2026 "failures: status shown only after a couple of
+                # seconds/blank screen for 10+ s" complaint). The robot's verdict is still awaited;
+                # finalize replaces this with the real one if the robot upgrades the call (e.g.
+                # Rule B picked on a cascade) or corrects it. In lockstep with the robot otherwise.
+                if (watcher is not None and camera_outcome is not None and robot_outcome is None
+                        and camera_outcome in V2_RESULT):
+                    prov_title, _, prov_colour = V2_RESULT[camera_outcome]
+                    big_title = f"PICK {n}:  {prov_title}  (camera's call -- waiting for the robot)"
+                    big_colour = prov_colour
+                else:
+                    big_title = f"PICK {n}:  PICK IT" + (" (THE CAMERA WATCHES)" if watcher is not None
+                                                         else ", THEN SAY DONE")
+                    big_colour = ui.BLUE
+                key = show(colour, big_title, big_colour, panel, 1, target=True)
                 if key == "q":
                     break
                 if key in ("n", "w"):              # look again, or the check changed
@@ -651,39 +899,154 @@ def main():
                 if key == "r":
                     passed, failed = [], None
                 if key == "t":                    # pass over this box: the next one in the order
+                    # Refuse the skip once the robot has started picking: the robot is working on
+                    # THIS target and its verdict is on its way. Skipping now resets picking_seen
+                    # and the robot's verdict arrives as "stale" (discarded). 27 Nov 2026 pick 12:
+                    # user pressed 't' after "picking", robot picked the fallen box successfully,
+                    # verdict was discarded, no PICK SUCCESS ever shown.
+                    if uses_picking_signal and picking_seen and robot_outcome is None:
+                        log(f"pick {n}: the robot is already picking this box; wait for its verdict "
+                            f"before skipping (t ignored)")
+                        continue
                     passed.append(before.target.copy())
                     failed, attempt = None, 0
                     log(f"pick {n}: passed over, next target")
                     stage, n = "pick", n - 1          # the same pick number for the next box
                     continue
                 if watcher is not None:
-                    # ---- 3. CHECK v2: every frame, until the camera has decided (no "done" needed) ----
-                    # A "done" (robot_done.py: the arm is back) says the arm is out of the view: the camera
-                    # then decides on what it sees (19 Nov 2026), and "held" / "empty" win over it.
+                    # ---- 3. CHECK v2: every frame, until the camera has decided OR the robot's verdict is in --
+                    # Words from robot_done.py this stage cares about:
+                    #     arm_back              arm_action is "checking": arm is back, verdict pending. The loop
+                    #                           sets arm_out so the camera switches to after-pick mode; does NOT
+                    #                           finalise (the verdict word follows and is the truth).
+                    #     done <outcome>        the robot's own verdict:
+                    #         picked            pick_complete: SUCCESS
+                    #         missed / moved / dropped        pick_failed or retrying with that reason
+                    #         unverified        the robot can't tell -> fall back to the camera's call
+                    # The robot's verdict is the ground truth and wins over the camera's (26 Nov 2026 log:
+                    # the live /beast_arm/status's `held` field tracks the arm's pose, not whether a box is
+                    # really gripped, so the old "gripper HELD -> picked" override called failed picks SUCCESS
+                    # for pick 31 and pick 3 try 2). "unverified" means "no call": fall back to the camera.
+                    # A "done" or "arm_back" that lands before the robot's "picking" for this cycle is from a
+                    # previous pick (the robot was still running its own check when pick_loop moved on):
+                    # discard it so the next pick doesn't inherit the previous pick's verdict (26 Nov 2026:
+                    # pick 28 was called PICKED while the robot was idle, because pick 27's late "done" was
+                    # consumed by pick 28).
+                    if words[:1] in (["done"], ["arm_back"]) and uses_picking_signal and not picking_seen:
+                        log(f"pick {n}: discarded stale '{cmd.strip()}' (robot hasn't said 'picking' for this cycle)")
+                        continue
+                    if words[:1] == ["arm_back"]:
+                        arm_out = True                              # arm back, no verdict yet -- camera can decide
+                        if arm_back_t is None:
+                            arm_back_t = time.time()
                     if words[:1] == ["done"] or key == "c":
                         arm_out = True
-                        holding = {"held": True, "empty": False}.get(words[1]) if len(words) > 1 else holding
-                    outcome = watcher.update(depth, cam.intr, time.time(), arm_out=arm_out)
-                    if outcome is None:
-                        continue
-                    if holding is True and outcome == "dropped":
-                        outcome = "picked"
-                    elif holding is False and outcome == "picked":
-                        outcome = "dropped"
+                        if len(words) > 1 and words[1] in ("picked", "missed", "moved", "dropped", "unverified"):
+                            robot_outcome = words[1]
+                    if camera_outcome is None:
+                        camera_outcome = watcher.update(depth, cam.intr, time.time(), arm_out=arm_out)
+                        if camera_outcome is not None:
+                            camera_outcome_t = time.time()
+                            if robot_outcome is None and uses_picking_signal:
+                                log(f"pick {n}: camera says {camera_outcome}; waiting up to "
+                                    f"{VERDICT_WAIT_FOR_DONE_S:.0f} s for the robot's verdict")
+                    # Finalise as soon as the robot's verdict is in -- the robot's check is ground truth, so
+                    # waiting for the camera's own call on top of it just drags the display out (a pick-5
+                    # style run where the camera never saw the arm would sit on 'waiting' for the full 15 s
+                    # stale-protection window on top of the robot's wait, with no new information coming).
+                    if robot_outcome in ("picked", "missed", "moved", "dropped"):
+                        outcome = robot_outcome
+                        if camera_outcome is not None and camera_outcome != outcome:
+                            log(f"pick {n}: robot says '{outcome}', camera said '{camera_outcome}' "
+                                f"-> using the robot's verdict")
+                        elif camera_outcome is None:
+                            log(f"pick {n}: robot says '{outcome}' (the camera hadn't decided yet)")
+                    elif camera_outcome is not None:
+                        # No definitive robot verdict yet. Wait up to VERDICT_WAIT_FOR_DONE_S for
+                        # the robot's verdict whenever the robot is in play (uses_picking_signal)
+                        # -- including confident camera calls (picked / moved / dropped).
+                        #
+                        # Earlier we'd shortcut on a confident camera call to save the UI delay.
+                        # The shortcut let the PC race AHEAD of the robot: the PC finalised pick N
+                        # by camera alone, advanced to pick N+1, the robot's pick N verdict then
+                        # arrived while the PC was on cycle N+1 and was discarded as stale, and
+                        # pick N+1 (whose target the robot hadn't touched yet) then timed out as
+                        # MISSED because the box was of course still there (27 Nov pick 6: camera
+                        # said missed, robot was still finishing pick 5, pick_complete at 17:27:12
+                        # discarded as stale 'done picked' for pick 6, pick 6 timed out MISSED
+                        # while actual last pick was pick 5 = PICKED).
+                        #
+                        # The PC's advance to pick N+1 has to be triggered by the robot's "pick"
+                        # command (robot_done.py sends "done <X>\npick" after pick_complete) so
+                        # the two stay in lockstep. That means waiting for the robot's verdict on
+                        # every pick, not just non-confident ones. The 35 s cap keeps a lost ROS
+                        # from hanging the UI; the camera's call is used as fallback at timeout.
+                        # The wait is timed from max(camera_outcome_t, arm_back_t) so that the
+                        # window spans the robot's own check (which only begins at arm_back); if
+                        # arm_back hasn't landed yet, we use camera_outcome_t as the start.
+                        wait_from = max(camera_outcome_t, arm_back_t or camera_outcome_t)
+                        waiting = (robot_outcome is None and uses_picking_signal
+                                   and (time.time() - wait_from) < VERDICT_WAIT_FOR_DONE_S)
+                        if waiting:
+                            continue
+                        if robot_outcome == "unverified":
+                            # The robot can't verify. ONLY trust the camera when it's confident about
+                            # a change (picked / moved / dropped) -- not when it says MISSED or
+                            # CAMERA_MOVED. A cascade (upper box falls into the just-picked slot)
+                            # makes the camera see "box still there" = missed although the pick
+                            # worked (27 Nov 2026 pick 3 fallen box: robot "box left its spot, 60%
+                            # gone", camera said missed, actual was PICKED). Safer to show
+                            # UNVERIFIED and let the user check than to call a success a failure.
+                            if camera_outcome in ("missed", "camera_moved"):
+                                log(f"pick {n}: robot can't verify; camera says '{camera_outcome}' "
+                                    f"(may be cascade) -> UNVERIFIED")
+                                outcome = "unverified"
+                            else:
+                                log(f"pick {n}: robot can't verify; using the camera's '{camera_outcome}'")
+                                outcome = camera_outcome
+                        else:
+                            outcome = camera_outcome                # timed out or no ROS pipe
+                    elif robot_outcome == "unverified":
+                        # Robot says it can't tell AND the camera hasn't decided either -- give the camera a
+                        # short grace (its call often lands right after the arm leaves) and if it still won't
+                        # decide, finalise as UNVERIFIED so the user sees something instead of a silent hang.
+                        if unverified_since is None:
+                            unverified_since = time.time()
+                            log(f"pick {n}: robot can't verify; waiting up to "
+                                f"{UNVERIFIED_CAMERA_GRACE_S:.0f} s for the camera's verdict")
+                        if time.time() - unverified_since < UNVERIFIED_CAMERA_GRACE_S:
+                            continue
+                        outcome = "unverified"
+                        log(f"pick {n}: neither the robot nor the camera could tell -> UNVERIFIED "
+                            f"(check the carton)")
+                    else:
+                        continue                                    # neither has decided -- keep watching
+                    waited_s = (round(time.time() - camera_outcome_t, 1)
+                                if camera_outcome_t is not None else 0.0)
                     verdict = {"check": "v2", "outcome": outcome, "success": outcome == "picked",
                                "seconds": round(time.time() - watch_t0, 1),
                                "shift_mm": None if watcher.shift is None else round(watcher.shift * 1000),
-                               "holding": holding, "arm_out": arm_out, "status": watcher.status,
+                               "robot_outcome": robot_outcome, "arm_out": arm_out, "status": watcher.status,
+                               "camera_outcome": camera_outcome,
+                               "waited_for_done_s": waited_s,
                                "timeline": [list(x) for x in list(watcher.timeline)[-30:]]}
                     after = [(colour, depth)]
-                    picked = {"picked": True, "camera_moved": None}.get(outcome, False)
+                    picked = {"picked": True, "camera_moved": None, "unverified": None}.get(outcome, False)
                     result_img = check_img = watch_image(colour, watcher, outcome)
                     fell, watcher = (watcher.drop if outcome == "dropped" else None), None
+                    camera_outcome, camera_outcome_t = None, None     # reset for the next pick
                 else:
+                    if words[:1] in (["done"], ["arm_back"]) and uses_picking_signal and not picking_seen:
+                        log(f"pick {n}: discarded stale '{cmd.strip()}' (robot hasn't said 'picking' for this cycle)")
+                        continue
                     done = words[:1] == ["done"] or key == "c"
                     if not done:
                         continue
-                    holding = {"held": True, "empty": False}.get(words[1]) if words[:1] == ["done"] and len(words) > 1 else None
+                    # "done <outcome>" from the new robot_done.py (picked/missed/moved/dropped/unverified)
+                    # maps to pc.check's holding (True / False / None): robot says picked -> held,
+                    # anything else -> empty, unverified or no 2nd word -> unknown.
+                    second = words[1] if words[:1] == ["done"] and len(words) > 1 else None
+                    holding = {"picked": True, "missed": False, "moved": False, "dropped": False}.get(second)
 
                     # ---- 3. CHECK v1: the robot said done; new frames against before the pick ----------
                     show(colour, f"PICK {n}: CHECKING THE PICK...", ui.BLUE,
@@ -720,6 +1083,7 @@ def main():
                 if cant_tell_run >= CANT_TELL:
                     log(f"pick {n}: can't tell {cant_tell_run} times in a row; choosing the target again")
                 stage, shown_until = "result", time.time() + RESULT_S
+                min_shown_until, pick_asked = time.time() + MIN_SHOW_S, False
                 continue
 
             # ---- 4. NEXT ------------------------------------------------------------------------
@@ -751,12 +1115,16 @@ def main():
                     break
                 if key == "r":
                     passed, failed = [], None
+                if words[:1] == ["pick"]:
+                    pick_asked = True                                 # remember it so the request is not lost
+                                                                      # if MIN_SHOW_S hasn't passed yet
                 if cant_tell and words[:1] == ["done"]:
                     commands.put(cmd)                                 # the robot cleared the view: check again
                     stage = "wait"
-                elif time.time() >= shown_until or key == "n" or words[:1] == ["pick"]:
+                elif time.time() >= shown_until or key == "n" \
+                        or (pick_asked and time.time() >= min_shown_until):
                     # Can't tell (an arm or hand still in view): wait for the robot's next "done".
-                    stage = "wait" if cant_tell and words[:1] != ["pick"] and key != "n" else "pick"
+                    stage = "wait" if cant_tell and not pick_asked and key != "n" else "pick"
     except KeyboardInterrupt:
         pass
     finally:

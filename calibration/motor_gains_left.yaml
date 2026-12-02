@@ -64,6 +64,13 @@ joints:
   joint2: {ki: 60.0, gate_in: 0.001, gate_out: 0.002}
   joint3: {ki: 60.0, gate_in: 0.001, gate_out: 0.002}
   joint4: {ki: 60.0, gate_in: 0.001, gate_out: 0.002}
-  joint5: {kp: 10.0, ki: 20.0, gate_in: 0.001, gate_out: 0.003}
-  joint6: {kp: 10.0, ki: 20.0, gate_in: 0.001, gate_out: 0.003}
-  joint7: {kp: 10.0, ki: 20.0, gate_in: 0.001, gate_out: 0.003}
+  # 2026-11-24: wrist kp 10 -> 15, kd 1.0 -- step 1 of the "later second step" above (the user:
+  # "make the wrist stiffer"). The push test (app/tools/play_check.py, top down) found the encoders
+  # right but the arm soft: a finger push moved the tip ~40 mm sideways, ~90 mm fore/aft (j7 -227,
+  # j5 -84, j6 +82 mrad). kp 15 = 2/3 of that give. kd 1.0 (was 1.4 / 1.2 / 1.0): still well
+  # over-damped at this inertia, less velocity noise into the motor. If the 60 s rest check
+  # passes and nothing buzzes: step 2, kp 20 on the three. Back: kp 10.0 and drop the kd keys
+  # (old_version/calibration_backups/motor_gains_left.yaml.before_wristkp_20261124-125644).
+  joint5: {kp: 15.0, kd: 1.0, ki: 20.0, gate_in: 0.001, gate_out: 0.003}
+  joint6: {kp: 15.0, kd: 1.0, ki: 20.0, gate_in: 0.001, gate_out: 0.003}
+  joint7: {kp: 15.0, kd: 1.0, ki: 20.0, gate_in: 0.001, gate_out: 0.003}

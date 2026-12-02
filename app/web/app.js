@@ -136,13 +136,42 @@ function imageRect() {
 
 $('stage').addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || e.target.closest('.chrome, .sheet')) return;
-  if (S && !S.click_only && !S.anchor_mode) return;   // the model picks the point
+  // the model picks the point -- unless CLICK TO MOVE (Advanced tab) is on
+  if (S && !S.click_only && !S.anchor_mode && !clickMove.on) return;
   const r = imageRect();
   const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
   if (x < 0 || x > 1 || y < 0 || y > 1) return;
   ripple(e.clientX, e.clientY);              // feedback on press, not on release
-  post('/api/click', { x, y });
+  post('/api/click', clickMove.on ? { x, y, approach: clickMove.approach, arm: clickMove.arm } : { x, y });
 });
+
+// -- ADVANCED: CLICK TO MOVE -- a click on the picture, FRONT / TOP, LEFT / RIGHT -----
+const clickMove = { on: false, approach: 'front', arm: 'left' };
+function renderClickMove() {
+  $('tgClickMove').setAttribute('aria-pressed', clickMove.on);
+  $('cFront').setAttribute('aria-pressed', clickMove.approach === 'front');
+  $('cTop').setAttribute('aria-pressed', clickMove.approach === 'top');
+  $('cLeft').setAttribute('aria-pressed', clickMove.arm === 'left');
+  $('cRight').setAttribute('aria-pressed', clickMove.arm === 'right');
+  $('stage').style.cursor = clickMove.on ? 'crosshair' : '';
+  // (textContent, not setText: that is defined further down, and this runs at load)
+  $('clickMoveHint').textContent = clickMove.on
+    ? `On: click a point in the picture - a ${clickMove.approach.toUpperCase()} pick by the ${clickMove.arm} arm`
+    : 'Off';
+  try { localStorage.setItem('clickMove', JSON.stringify(clickMove)); } catch (_) {}
+}
+$('tgClickMove').addEventListener('click', () => { clickMove.on = !clickMove.on; renderClickMove(); });
+document.querySelectorAll('[data-capproach]').forEach((b) => b.addEventListener('click', () => {
+  clickMove.approach = b.dataset.capproach === 'top' ? 'top' : 'front'; renderClickMove();
+}));
+document.querySelectorAll('[data-carm]').forEach((b) => b.addEventListener('click', () => {
+  clickMove.arm = b.dataset.carm === 'right' ? 'right' : 'left'; renderClickMove();
+}));
+try {                                    // the last choice, in this browser (switched off)
+  const last = JSON.parse(localStorage.getItem('clickMove') || 'null');
+  if (last) { clickMove.approach = last.approach === 'top' ? 'top' : 'front'; clickMove.arm = last.arm === 'right' ? 'right' : 'left'; }
+} catch (_) {}
+renderClickMove();
 
 function ripple(cx, cy) {
   const box = $('ripples').getBoundingClientRect();

@@ -242,8 +242,10 @@
       <inertia ixx="4.856e-06" ixy="0" ixz="0" iyy="4.856e-06" iyz="0" izz="1.125e-07"/>
     </inertial>
   </link>
+  <!-- 2026-11-24: left joint 7 is really 2 deg further than its encoder says: its origin turned
+       +2 deg about its axis (0 -1 0) = pitch -0.034907 (also openarm_arm.xacro j7_zero). -->
   <joint name="openarm_left_joint7" type="revolute">
-    <origin rpy="0 0 0" xyz="-0.0375 0.0 0.0"/>
+    <origin rpy="0 -0.034907 0" xyz="-0.0375 0.0 0.0"/>
     <parent link="openarm_left_link6"/>
     <child link="openarm_left_link7"/>
     <axis xyz="0 -1 0"/>

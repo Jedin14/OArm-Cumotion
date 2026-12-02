@@ -2,6 +2,26 @@
 
 This is the short version: how to install it, check it with the camera, and connect it to the robot. The full reference is [INTEGRATION.md](INTEGRATION.md).
 
+## Update 24 Nov 2026: suction cup rule + front angle (box_picker_grip_addon.zip)
+
+Every box, fallen or not, is gripped by its **front** when the suction cup fits on it, else by its **top** (before, a fallen box went by its bigger face, usually the top). The cup's diameter comes from `/beast_arm/vacuum_size` (`std_msgs/Int32`, mm, latched like the box size); none received, or 0: no pick. A next box whose front is narrower than the cup, with no top seen, isn't picked: the answer says "can't grip the next box" and the log has a FLAG warning.
+
+For **front** picks the node also publishes `/beast_arm/box_model/target_pose` (`std_msgs/Float64MultiArray`): `[x, y, z, roll, pitch, yaw]` in metres and degrees, world frame, so the arm can set the cup flat on a turned or leaning front (a fallen box). 0 0 0 = a front square to the robot. Top picks send nothing there: the arm comes straight down, as before. The zip includes try6.
+
+Install: `INTEGRATION_STEPS_grip_20261124.txt` (in the zip). Copy both app files: the new server needs the cup size the new node sends.
+
+## Update 23 Nov 2026 (evening): try6, box scoring + presence (box_picker_try6_addon.zip)
+
+With the white boxes showing two flap slots and the camera's colour turned blue, try3 found no box. `box_picker/v1/try6_presence_scoring.pt` trains SAM's box scoring and its presence score ("is there a box in this picture?", which every box's score is multiplied by) on our pictures, two frames of that scene added; each part takes the higher of SAM's own and the trained one. That scene: all 4 boxes in 210 of 210 frames (try3: 0); 738 hand-labelled frames: pick 1 723/723, 67/67 fallen boxes found. Known: in an empty carton, a sheet of paper just behind the carton's back edge, between the flap tips, was picked; keep that area clear.
+
+Install: `INTEGRATION_STEPS_try6_20261123.txt` (in the zip). The node's parameter `scoring` now defaults to that file; `<WS>/box_picker/v1/try3_e5_scoring.pt` goes back to try3, '' to SAM's own. `box_picker.log` says `scoring: the higher of SAM 3.1's own and .../try6_presence_scoring.pt (box scoring and presence)`.
+
+## Update 23 Nov 2026: fine-tuned box scoring (box_picker_scoring_addon.zip)
+
+SAM 3.1 scored plain white boxes 0.3–0.5 from frame to frame, around the cut-off (0.4), so some looks missed boxes. A small part of SAM (its box scoring, `box_picker/v1/try3_e5_scoring.pt`, 4.7 MB) was trained on a few of our pictures (`box_picking/finetune/`). Both scorings run and each outline keeps the higher score (`box_picker/v1/scoring.py`), so what SAM found before is still found. White boxes now score 0.65–0.88 and are found in every frame; on the 738 hand-labelled frames pick 1 stays 723/723 and all 67 fallen boxes are found; an empty carton gives no box.
+
+Install: `INTEGRATION_STEPS_scoring_20261123.txt` (in the zip). The node's new parameter `scoring` points at that file; '' turns it off. At start-up `box_picker.log` says `scoring: the higher of SAM 3.1's own and .../try3_e5_scoring.pt`, and `box_model/settings` shows `"scoring"`.
+
 ## Update 19 Nov 2026: the pick check (box_picker_pickcheck_addon.zip)
 
 Install: unzip `box_picker_pickcheck_addon.zip` in the workspace (next to `box_picker/src`), over the box size add-on. It brings:

@@ -237,6 +237,11 @@ class App(TouchMixin, CameraCalibrationMixin, ModesMixin, ArmCalMixin, BoxCalMix
             self.unreachable = None
             self.node.get_logger().warn(f'reach map: {exc}')
         self.say('frame captured; rebuilding the octomap...')
+        # everything the camera sees, the last box picked included (it is cut out again
+        # once chosen: PickStack.carve_target, 2026-11-24)
+        if hasattr(self.node, 'exclude_from_map') and getattr(self.node, 'excluded', None):
+            self.node.exclude_from_map(None)
+            time.sleep(0.1)                          # (before the refresh reaches the gater)
         message = self.node.rebuild_octomap()
         args = self.node.args
         # the walls' edges where the depth ends: aligned depth has none in a band
@@ -672,6 +677,25 @@ def make_parser():
                              ' the colour outline, plus depth where it has readings). log: '
                              'measure, report and save only; on: also move the tip onto the '
                              'line; off: not at all')
+    parser.add_argument('--tip-learn', choices=['off', 'on'], default='on',
+                        help='camera-learned tip corrections (ctm/tip_learn.py, '
+                             'calibration/tip_learned.yaml): at each pick the camera looks at the '
+                             'tool tip (as --tip-vision on), moves it onto the line, and remembers '
+                             'how far the real tip was from where the encoders put it; picks near a '
+                             'spot whose looks agree are aimed with that correction and skip the '
+                             'camera. off: as before (--tip-vision alone)')
+    parser.add_argument('--tip-vision-top', choices=['off', 'on'], default='off',
+                        help='the camera tip check (and --tip-learn) on TOP DOWN picks too. off: '
+                             'not there -- the tool hangs in front of the stack and the check '
+                             'read the boxes\' print as the tool (2026-11-24)')
+    parser.add_argument('--tip-vision-min-angle', type=float, default=30.0,
+                        help='deg: the camera tip check (and --tip-learn) only where the camera sees '
+                             'the tool at least this far off its axis -- nearly end-on it reads the '
+                             'top of the hand as the tip (the front picks at the stack, 7-24 deg, '
+                             'went 1-3 cm low, 2026-11-24). 0: everywhere, as before')
+    parser.add_argument('--tip-learn-recheck', type=int, default=5,
+                        help='a learned spot is looked at again every this many picks there '
+                             '(to notice a drift)')
     parser.add_argument('--tip-vision-max', type=float, default=0.03,
                         help='the camera\'s view of the tip is trusted up to this far off the '
                              'line in, m (more: a misreading, the arm model is used)')
@@ -692,10 +716,11 @@ def make_parser():
     parser.add_argument('--top-standoff', type=float, default=0.12,
                         help='TOP DOWN: the tip flies (tool level) to this far above the top, '
                              'the wrist turns down there, then it goes straight down, m')
-    parser.add_argument('--top-x-offset', type=float, default=-0.015,
+    parser.add_argument('--top-x-offset', type=float, default=0.0,
                         help='TOP DOWN: the point the tool goes down onto, moved this far along the '
                              'world x (straight ahead, towards the boxes), m; negative = nearer the '
-                             'robot. -0.015: it went in 1.5 cm too deep (2026-11-06); 0 = as measured')
+                             'robot. 0 = as measured (2026-11-24: the -0.015 of 2026-11-06 put the cup '
+                             '17 mm nearer the robot than the box centre, 14:16)')
     parser.add_argument('--vacuum-face-max', type=float, default=20,
                         help='FRONT with a tool on (the vacuum): the most the tool may be off '
                              'square to the box face (deg). 2026-11-20: on the top row only '
@@ -733,9 +758,22 @@ def make_parser():
                         help='tool speed for the straight line in (to 1 cm short) and out, m/s')
     parser.add_argument('--contact-speed', type=float, default=0.015,
                         help='tool speed for the last, guarded centimetre, m/s')
-    parser.add_argument('--past-contact', type=float, default=0.02,
+    parser.add_argument('--past-contact', type=float, default=0.025,
                         help='how far past the measured surface the guarded move may go '
-                             'before giving up on feeling it, m')
+                             'before giving up on feeling it, m (0.02 until 2026-11-26: the user '
+                             'asked for the pick 5 mm deeper)')
+    parser.add_argument('--pose-max-tilt', type=float, default=45.0,
+                        help='box_model/target_pose: its way in (the face\'s x) is tried first up to '
+                             'this steep, deg up or down (2026-11-24); steeper: the level ways only')
+    parser.add_argument('--seal-push', type=float, default=0.011,
+                        help='once the press feels the box: this much further along the tool, slowly, '
+                             'so the soft cup squashes enough to seal, m (2026-11-24: replaces the '
+                             'second press the weighing used to ask for; 0.006 until 2026-11-26, then '
+                             '5 mm deeper -- the cup touched, went up and came back without the box); '
+                             '0 = stop where it touched')
+    parser.add_argument('--top-past-contact', type=float, default=0.04,
+                        help='TOP DOWN: the same, m (2026-11-24: 5 of 6 top-down presses went the '
+                             'whole 2 cm past the box top without feeling it); it stops at the box')
     parser.add_argument('--contact-torque', type=float, default=0.3,
                         help='joint torque change that counts as touching, Nm (0 = do not '
                              'watch: stop at the measured surface instead)')
@@ -860,8 +898,21 @@ def make_parser():
            'the camera on the box\'s spot before the touch and once the arm is back: the box '
            'still there -> nothing to take to the drop; gone -> to the drop even if the cup '
            'weighed nothing (the weighing misses boxes on the cup)')
+    parser.add_argument('--lift-after-touch', type=float, default=0.02,
+                        help='FRONT pick: straight up this far once the cup holds the box, '
+                             'before it is pulled out -- off the box below, so the stack is not '
+                             'dragged along (m; 0 = off)')
+    on_off(parser, '--relook-after-lift', 'off',
+           'take the camera map again once a held box is backed out (as before 2026-11-23); '
+           'off: the way back lets the arm\'s own bodies through the map instead, 2 s saved')
     on_off(parser, '--skip-empty-drop', 'on',
            'nothing held and the cup never pressed: straight back to pre_pick, not via the drop')
+    on_off(parser, '--smooth-return', 'on',
+           'FRONT pick, after the last press: ONE motion back (2026-11-25) -- up off the box '
+           'below, straight out along the tool until the box on the cup stands clear of '
+           'everything, then the way in backwards (or a plan from there) to pre_pick, never '
+           'a stop between; no stop to weigh at 3 cm (the camera tells at pre_pick). off: step '
+           'by step, as before')
     parser.add_argument('--lead-in-max', type=float, default=0.10,
                         help='a plan that starts this far from where the arm is (any joint) is led '
                              'in onto its start by a collision-checked joint move; further: '
@@ -901,6 +952,28 @@ def make_parser():
                         help='tool speed for the correction moves at the approach point and short '
                              'of the box, m/s. 0.04 was tried (2026-11-05): the corrections 5 cm '
                              'short converged slower (5-8 mm left after the first, against < 3.5)')
+    on_off(parser, '--motion-profile', 'on',
+           'straight lines and the way back with a box: accelerate, cruise, decelerate (the '
+           'path unchanged, only its timing) -- off: one constant speed / the whole move slowed, '
+           'as before 2026-11-24')
+    parser.add_argument('--line-boost', type=float, default=2.0,
+                        help='with --motion-profile: a straight line cruises at this times its '
+                             'speed (--fast-line-speed, --held-line-speed, ...)')
+    parser.add_argument('--line-speed-max', type=float, default=0.16,
+                        help='with --motion-profile: the fastest a straight line cruises, m/s')
+    parser.add_argument('--line-accel', type=float, default=0.6,
+                        help='with --motion-profile: speeding up / slowing down on a straight '
+                             'line, m/s^2')
+    parser.add_argument('--held-line-accel', type=float, default=0.12,
+                        help='... on the slow lines with a box maybe on the cup (a gentle '
+                             'start: no swing), m/s^2')
+    parser.add_argument('--held-joint-speed', type=float, default=0.7,
+                        help='with --motion-profile: the way back with a box (the way in, '
+                             'retraced) cruises at up to this share of that move\'s own peak '
+                             'joint speeds (0.4 before: the whole move slowed)')
+    parser.add_argument('--held-joint-accel', type=float, default=0.16,
+                        help='... and speeds up / slows down at this share of its own peak '
+                             'accelerations (0.16 = what --held-velocity 0.4 gave: no more swing)')
     parser.add_argument('--held-line-speed', type=float, default=0.03,
                         help='tool speed for the straight lines out with the box maybe on the '
                              'cup, m/s (--fast-line-speed otherwise)')

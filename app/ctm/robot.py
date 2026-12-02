@@ -34,7 +34,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, JointState, Range
 from shape_msgs.msg import SolidPrimitive
-from std_msgs.msg import String, UInt32
+from std_msgs.msg import Float64MultiArray, String, UInt32
 from std_srvs.srv import Empty, Trigger
 from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
@@ -342,6 +342,12 @@ class ClickToMove(Node):
         self.refresh_client = self.create_client(Trigger, '/octomap_gater/refresh',
                                                  callback_group=cb)
         self.clear_client = self.create_client(Empty, '/clear_octomap', callback_group=cb)
+        # the box being picked, cut out of the map (robot/octomap_gater.py exclude_box,
+        # 2026-11-24): latched, so a gater started later gets it too
+        self.exclude_pub = self.create_publisher(
+            Float64MultiArray, '/octomap_gater/exclude_box',
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.excluded = None
         self.scene_query = self.create_client(GetPlanningScene, '/get_planning_scene',
                                               callback_group=cb)
         self.scene_apply = self.create_client(ApplyPlanningScene, '/apply_planning_scene',
@@ -703,6 +709,25 @@ class ClickToMove(Node):
         # camera's line of sight first, the picks that went were found as "turn -15 /
         # -30" after two rings of failures (7-30 s of checks, 2026-11-13).
         normal = getattr(self, 'pick_normal', None)
+        # the very first: box_model/target_pose's own way in (pick_axis, 2026-11-24) -- its x,
+        # into the face, tilted as given (a box lying turned or tipped: the cup flat on its
+        # face). Only while it is this face's (pick_normal its opposite, within 3 deg: a target
+        # turned TOP, or cleared, has no normal), into the face away from the camera, and not
+        # steeper than --pose-max-tilt (beyond: a top pick's job)
+        axis_p = getattr(self, 'pick_axis', None)
+        if axis_p is not None and normal is not None and getattr(self.args, 'face_first', True):
+            ax = np.asarray(axis_p, float)
+            ax = ax / max(float(np.linalg.norm(ax)), 1e-9)
+            nn = np.asarray(normal, float)
+            nn = nn / max(float(np.linalg.norm(nn)), 1e-9)
+            flat = np.array([ax[0], ax[1], 0.0])
+            tilt = math.degrees(math.asin(float(np.clip(abs(ax[2]), 0.0, 1.0))))
+            if float(ax @ -nn) > math.cos(math.radians(3.0)) and np.linalg.norm(flat) > 1e-6 \
+                    and float(flat @ ray) / float(np.linalg.norm(flat)) > math.cos(math.radians(50.0)) \
+                    and tilt <= float(getattr(self.args, 'pose_max_tilt', 45.0)):
+                for deg in (0, 90, -90, 180):
+                    out.append((f'target pose roll {deg:+d}', ax,
+                                quat_from_matrix(tool_frame_along(ax, math.radians(deg))), -1))
         if normal is not None and getattr(self.args, 'face_first', True):
             into = np.array(normal, dtype=float)
             into[2] = 0.0
@@ -710,7 +735,9 @@ class ClickToMove(Node):
                 into /= np.linalg.norm(into)
                 if into @ ray < 0:
                     into = -into                     # into the face, away from the camera
-                if into @ ray > math.cos(math.radians(50.0)):   # (else: not this face's)
+                same = any(lbl.startswith('target pose') and float(np.dot(a, into)) >
+                           math.cos(math.radians(1.0)) for lbl, a, _q, _r in out)
+                if into @ ray > math.cos(math.radians(50.0)) and not same:   # (else: not this face's)
                     for deg in (0, 90, -90, 180):
                         out.append((f'square on roll {deg:+d}', into,
                                     quat_from_matrix(tool_frame_along(into, math.radians(deg))),
@@ -826,7 +853,19 @@ class ClickToMove(Node):
         self.bump_map_version()                      # and again once it is filled
         return f'octomap rebuilt ({result.message})' if result else 'octomap refresh timed out'
 
-    def allow_grippers_in_octomap(self, touching=None, held_free=None, hand_free=None):
+    def exclude_from_map(self, box=None):
+        """robot/octomap_gater.py's exclude_box (2026-11-24): box = (centre, into, long,
+        half sizes) m in the world -- the box being picked, left out of every frame and
+        LiDAR cloud the gater passes -- or None: everything the camera sees goes in. Takes
+        effect at the next frames passed (rebuild_octomap())."""
+        msg = Float64MultiArray()
+        if box is not None:
+            msg.data = [float(v) for part in box for v in part]
+        self.exclude_pub.publish(msg)
+        self.excluded = box
+
+    def allow_grippers_in_octomap(self, touching=None, held_free=None, hand_free=None,
+                                  extra=None):
         """What may touch <octomap>: the links that never move (stand, camera,
         arm bases) always; and the two fingers of the arm `touching`, only
         while it makes contact (fingers_touching()). Nothing else -- the
@@ -841,9 +880,10 @@ class ClickToMove(Node):
         current_acm).
         """
         with _gate(self), self._acm_lock:      # one read-modify-write at a time
-            return self._allow_grippers_in_octomap(touching, held_free, hand_free)
+            return self._allow_grippers_in_octomap(touching, held_free, hand_free, extra)
 
-    def _allow_grippers_in_octomap(self, touching=None, held_free=None, hand_free=None):
+    def _allow_grippers_in_octomap(self, touching=None, held_free=None, hand_free=None,
+                                   extra=None):
         if touching is None:                         # an outer fingers_touching() holds
             touching = next((a for a, n in self.__dict__.get('_touch_hold', {}).items()
                              if n > 0), None)
@@ -890,6 +930,11 @@ class ClickToMove(Node):
         # exempt tool swept first
         if hand_free:
             fingers.append(f'openarm_{hand_free}_hand')
+        # (stuck_out(): whatever of an arm stands in the map, for its way out; every link
+        # ever freed so is set back too, below)
+        seen = self.__dict__.setdefault('_extra_exempt_seen', set())
+        seen.update(extra or [])
+        fingers.extend(extra or [])
         # the tools and held boxes too: checked like the gripper, free only at
         # the contact
         for name in (tool_id('left'), tool_id('right'), held_id('left'), held_id('right')):
@@ -900,7 +945,8 @@ class ClickToMove(Node):
                 rows.append([False] * len(names))
                 index[name] = len(names) - 1
         for link in gripper_links('left') + gripper_links('right') + static + \
-                [tool_id('left'), tool_id('right'), held_id('left'), held_id('right')]:
+                [tool_id('left'), tool_id('right'), held_id('left'), held_id('right')] + \
+                sorted(seen):
             if link in index:
                 allowed = link in static or link in fingers
                 rows[index[link]][octomap] = rows[octomap][index[link]] = allowed
@@ -1028,6 +1074,49 @@ class ClickToMove(Node):
                 yield ok
             finally:
                 self._revoke()
+
+    @contextlib.contextmanager
+    def stuck_out(self, arm, links=(), held=True):
+        """While inside: this arm's hand, fingers, tool and held box -- and `links`, the
+        rest of it that stands in the map -- may overlap the octomap. For the way out
+        the arm came in on, when the map has voxels on the arm itself (2026-11-23: a
+        capture with the arm and an off-centre box still at the stack put them there;
+        MoveIt then refused every plan home, RETURN too). Revoked on the way out.
+        held=False: the held box stays checked against the map (2026-11-24: a box on
+        the cup hit the table)."""
+        with _gate(self):
+            ok, message = self.allow_grippers_in_octomap(touching=arm,
+                                                         held_free=arm if held else None,
+                                                         hand_free=arm,
+                                                         extra=[n for n in links
+                                                                if held or n != held_id(arm)])
+            if not ok:
+                self.get_logger().warn(f'{arm} way out: {message}')
+            try:
+                yield ok
+            finally:
+                self._revoke()
+
+    def octomap_trap(self, arm):
+        """Is this arm, as it stands, in the octomap and nothing else? (links, others):
+        this arm's bodies (links, tool, held box) touching <octomap>, and every other
+        contact (another object, the other arm, itself). None if move_group cannot say."""
+        q = self.arm_positions(arm)
+        if q is None:
+            return None
+        hits = self.state_contacts(arm, q)
+        if hits is None:
+            return None
+        mine = lambda b: b.startswith(f'openarm_{arm}_') or b in (tool_id(arm), held_id(arm))
+        links, others = set(), []
+        for a, b, *_ in hits:
+            if a == OCTOMAP_NAME and mine(b):
+                links.add(b)
+            elif b == OCTOMAP_NAME and mine(a):
+                links.add(a)
+            else:
+                others.append((a, b))
+        return sorted(links), others
 
     def _revoke(self):
         """Back to the octomap checks as they were before an exemption (an
@@ -1839,6 +1928,16 @@ class ClickToMove(Node):
                 return False
         lead = max(0.3, gap / 0.3) if gap > 0.002 else 0.0     # <= 0.3 rad/s onto the path
         scale = min(1.0, max(0.05, float(scale)))
+        if scale < 1.0 and self._on('motion_profile', True):
+            # slowed (a box maybe on the cup): the reversed path, lead-in and all, as one
+            # profile -- a gentle start and stop at --held-joint-accel, a faster cruise up to
+            # --held-joint-speed -- instead of the whole of it at `scale` (2026-11-24)
+            out = self._profiled_reverse(names, now, jt, lead > 0.0)
+            if out is not None:
+                robot = RobotTrajectory()
+                robot.joint_trajectory = out
+                ok, _ = self.execute(robot, label, timeout=seconds(out.points[-1]) + 20.0)
+                return ok
         total = seconds(jt.points[-1]) / scale
         out = JointTrajectory()
         out.joint_names = names
@@ -1859,6 +1958,126 @@ class ClickToMove(Node):
         robot.joint_trajectory = out
         ok, _ = self.execute(robot, label, timeout=total + lead + 20.0)
         return ok
+
+    def _profiled_reverse(self, names, now, jt, lead):
+        """JointTrajectory: from `now` (onto the path's end if lead) along jt's waypoints
+        backwards, timed by ctm.profile with --held-joint-speed / --held-joint-accel (shares
+        of the move's own peak speed / acceleration). None if it cannot be made (then the old
+        uniform timing)."""
+        try:
+            from ctm import profile
+            q = [list(now)] if lead else []
+            q += [list(p.positions) for p in reversed(jt.points)]
+            if not lead:
+                q[0] = list(now)
+            q, _ = profile.dedup(q)
+            if len(q) < 2:
+                return None
+            # the limits from the move's own profile (as planned, at full speed): its peak
+            # acceleration x --held-joint-accel (0.16 = what velocity 0.4 gave: no more swing),
+            # its peak speed x --held-joint-speed for the cruise
+            sec = lambda p: p.time_from_start.sec + p.time_from_start.nanosec * 1e-9
+            tq = np.array([sec(p) for p in jt.points])
+            qo = np.array([list(p.positions) for p in jt.points])
+            if len(tq) < 3 or not np.all(np.diff(tq) > 0):
+                return None
+            vo = np.gradient(qo, tq, axis=0)
+            ao = np.gradient(vo, tq, axis=0)
+            v_lim = np.maximum(np.max(np.abs(vo), axis=0), 0.05) * \
+                float(getattr(self.args, 'held_joint_speed', 0.7))
+            a_lim = np.maximum(np.max(np.abs(ao), axis=0), 0.2) * \
+                float(getattr(self.args, 'held_joint_accel', 0.16))
+            t, qd, qdd, qq = profile.path_times(q, profile.joint_path_s(q), v_joint=v_lim,
+                                                a_joint=a_lim)
+            out = JointTrajectory()
+            out.joint_names = list(names)
+            return profile.write(out, t, qd, qdd, qq)
+        except Exception as exc:                     # noqa: BLE001
+            self.get_logger().warn(f'motion profile not applied to the way back ({exc})')
+            return None
+
+    @staticmethod
+    def ref_limits(jt, speed_share=1.0, accel_share=1.0):
+        """Per-joint (speed, acceleration) limits from a planned trajectory's own timing:
+        its peak speed x speed_share and peak acceleration x accel_share (at least 0.05 rad/s
+        and 0.2 rad/s^2 before the share). None if it has no usable timing."""
+        sec = lambda p: p.time_from_start.sec + p.time_from_start.nanosec * 1e-9
+        tq = np.array([sec(p) for p in jt.points])
+        if len(tq) < 3 or not np.all(np.diff(tq) > 0):
+            return None
+        qo = np.array([list(p.positions) for p in jt.points])
+        vo = np.gradient(qo, tq, axis=0)
+        ao = np.gradient(vo, tq, axis=0)
+        return (np.maximum(np.max(np.abs(vo), axis=0), 0.05) * float(speed_share),
+                np.maximum(np.max(np.abs(ao), axis=0), 0.2) * float(accel_share))
+
+    def tool_points(self, arm, names, q):
+        """hand_tcp positions (N, 3) along joint waypoints q (plain URDF), or None."""
+        try:
+            from ctm.kinematics import Arm, tcp_batch
+            kin = self.__dict__.setdefault('_profile_kin', {})
+            if arm not in kin:
+                kin[arm] = Arm(arm)
+            order = [list(names).index(n) for n in arm_joints(arm)]
+            return tcp_batch(kin[arm], np.asarray(q, float)[:, order])[:, :3, 3]
+        except Exception:                            # noqa: BLE001
+            return None
+
+    def path_trajectory(self, arm, names, q, zones=(), limits=None):
+        """ONE timed JointTrajectory along joint waypoints q (2026-11-25, the one-motion way
+        back): at rest at both ends, accelerate / cruise / decelerate once, the corners only
+        slowed (never a stop and a settle between the pieces). zones: [(end, tool m/s, tool
+        m/s^2)] in order -- the waypoints from the previous zone's end up to (not including)
+        index `end` with the tool's speed and acceleration capped (the lift, the box leaving
+        its spot); past the last zone only the joints' limits. limits: the joints' (speed,
+        acceleration) arrays, everywhere. None if it cannot be made."""
+        try:
+            from ctm import profile
+            q = np.asarray(q, float)
+            keep = [0]
+            for i in range(1, len(q)):
+                if np.max(np.abs(q[i] - q[keep[-1]])) > 1e-7:
+                    keep.append(i)
+            if len(keep) < 2:
+                return None
+            idx = np.array(keep)
+            q = q[idx]
+            s = profile.joint_path_s(q)
+            v_cap = np.full(len(q), np.inf)
+            a_cap = np.full(len(q), np.inf)
+            if zones:
+                pts = self.tool_points(arm, names, q)
+                if pts is None:
+                    return None
+                ratio = np.maximum(np.linalg.norm(np.gradient(pts, s, axis=0), axis=1), 1e-4)
+                start = 0
+                for end, v_tool, a_tool in zones:
+                    sel = (idx >= start) & (idx < end)
+                    v_cap[sel] = np.minimum(v_cap[sel], float(v_tool) / ratio[sel])
+                    a_cap[sel] = np.minimum(a_cap[sel], float(a_tool) / ratio[sel])
+                    start = end
+            v_joint, a_joint = limits if limits is not None else (None, None)
+            jn = len(names)
+            if v_joint is None:
+                v_joint = np.full(jn, self.LINE_JOINT_SPEED)
+            if a_joint is None:
+                a_joint = np.full(jn, self.LINE_JOINT_ACCEL)
+            t, qd, qdd, qq = profile.path_times(q, s, v_path=v_cap, a_path=a_cap,
+                                                v_joint=v_joint, a_joint=a_joint)
+            out = JointTrajectory()
+            out.joint_names = list(names)
+            return profile.write(out, t, qd, qdd, qq)
+        except Exception as exc:                     # noqa: BLE001
+            self.get_logger().warn(f'{arm}: one-motion path not made ({exc})')
+            return None
+
+    def run_joint_trajectory(self, jt, label):
+        """execute() a bare JointTrajectory (path_trajectory's). (ok, stopped)"""
+        if not jt.points:
+            return False, False
+        robot = RobotTrajectory()
+        robot.joint_trajectory = jt
+        return self.execute(robot, label, timeout=_seconds(jt.points[-1]) + 20.0)
 
     def lead_in(self, trajectory, rate=0.3):
         """The planned trajectory from where the arm is now: a short joint move
@@ -2200,11 +2419,79 @@ class ClickToMove(Node):
             m = self.lookup(BASE_FRAME, f'openarm_{arm}_hand_tcp')
             length = (float(np.linalg.norm(np.asarray(position) - m[:3, 3]))
                       if m is not None else self.args.standoff)
-        wanted = self.retime(trajectory, length, speed or self.args.line_speed)
+        wanted = self.profile_line(arm, trajectory, length, speed or self.args.line_speed)
         ok, _ = self.execute(trajectory, label, timeout=wanted + 20.0)
         if not ok:
             return None
         return final if final is not None else self.arm_positions(arm)
+
+    # straight lines: the joints' own caps in the profile (far above what the tool speeds need)
+    LINE_JOINT_SPEED = 1.5      # rad/s
+    LINE_JOINT_ACCEL = 4.0      # rad/s^2
+
+    def lidar_dump(self):
+        """Ask robot/lidar_bridge.py to save its last 2 s of points with their flags
+        (/lidar/dump), without waiting; the file is logged when it answers."""
+        try:
+            from std_srvs.srv import Trigger
+            if not hasattr(self, '_dump_client'):
+                self._dump_client = self.create_client(Trigger, '/lidar/dump')
+            if not self._dump_client.service_is_ready():
+                return
+            fut = self._dump_client.call_async(Trigger.Request())
+            fut.add_done_callback(lambda f: f.result() and f.result().success and
+                                  self.get_logger().info(f'LiDAR points saved for a look: '
+                                                         f'{f.result().message}'))
+        except Exception:                            # noqa: BLE001 - only a record
+            pass
+
+    def profile_line(self, arm, trajectory, length, speed):
+        """A straight line's timing: accelerate, cruise at --line-boost x `speed` (at most
+        --line-speed-max), decelerate to rest -- --held-line-accel for the slow lines (a box
+        maybe on the cup: speed <= --held-line-speed), --line-accel otherwise (2026-11-24).
+        The waypoints are kept. --motion-profile off: the old constant speed (retime).
+        Returns the line's duration, s."""
+        a = self.args
+        if not self._on('motion_profile', True):
+            return self.retime(trajectory, length, speed)
+        try:
+            from ctm import profile
+            jt = trajectory.joint_trajectory
+            q, _ = profile.dedup([p.positions for p in jt.points])
+            if len(q) < 2:
+                return self.retime(trajectory, length, speed)
+            s = self._tool_arc(arm, list(jt.joint_names), q)
+            if s is None or np.any(np.diff(s) <= 1e-7) or s[-1] < 0.002:
+                sj = profile.joint_path_s(q)                    # (turning in place: by the joints)
+                s = sj * (max(float(length), 0.005) / max(float(sj[-1]), 1e-9))
+            held = speed <= float(getattr(a, 'held_line_speed', 0.03)) + 1e-9
+            peak = min(speed * float(getattr(a, 'line_boost', 2.0)),
+                       float(getattr(a, 'line_speed_max', 0.16)))
+            accel = float(getattr(a, 'held_line_accel', 0.12) if held else
+                          getattr(a, 'line_accel', 0.6))
+            jn = len(jt.joint_names)
+            t, qd, qdd, qq = profile.path_times(q, s, v_path=max(peak, 1e-3), a_path=accel,
+                                                v_joint=[self.LINE_JOINT_SPEED] * jn,
+                                                a_joint=[self.LINE_JOINT_ACCEL] * jn)
+            profile.write(jt, t, qd, qdd, qq)
+            return float(t[-1])
+        except Exception as exc:                     # noqa: BLE001 - the old timing then
+            self.get_logger().warn(f'motion profile not applied ({exc}) - constant speed')
+            return self.retime(trajectory, length, speed)
+
+    def _tool_arc(self, arm, names, q):
+        """The tool's distance along waypoints q (plain-URDF hand_tcp), m; None if it cannot
+        be had."""
+        try:
+            from ctm.kinematics import Arm, tcp_batch
+            kin = self.__dict__.setdefault('_profile_kin', {})
+            if arm not in kin:
+                kin[arm] = Arm(arm)
+            order = [names.index(n) for n in arm_joints(arm)]
+            pts = tcp_batch(kin[arm], np.asarray(q, float)[:, order])[:, :3, 3]
+            return np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+        except Exception:                            # noqa: BLE001
+            return None
 
     def line_or_step(self, arm, position, quat, label, speed=None, max_step=0.25):
         """line_move(); if the straight line does not fully solve (a wrist

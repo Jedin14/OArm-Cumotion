@@ -1,0 +1,12 @@
+# /etc/sudoers.d/openarm-can -- the OpenArm's CAN-FD buses, set up by launch_everything
+# (robot/can_setup.py) with `sudo -n`: exactly these commands, for mr, no password. Install once:
+#   sudo visudo -cf robot/sudoers-openarm-can && \
+#   sudo install -m 0440 -o root -g root robot/sudoers-openarm-can /etc/sudoers.d/openarm-can
+# Remove: sudo rm /etc/sudoers.d/openarm-can
+Cmnd_Alias OPENARM_CAN = /usr/sbin/ip link set can0 down, \
+                         /usr/sbin/ip link set can0 up, \
+                         /usr/sbin/ip link set can0 type can bitrate 1000000 dbitrate 5000000 fd on, \
+                         /usr/sbin/ip link set can1 down, \
+                         /usr/sbin/ip link set can1 up, \
+                         /usr/sbin/ip link set can1 type can bitrate 1000000 dbitrate 5000000 fd on
+mr ALL=(root) NOPASSWD: OPENARM_CAN

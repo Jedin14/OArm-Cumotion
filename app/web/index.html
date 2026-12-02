@@ -458,6 +458,29 @@
             <div class="hint" id="vacStatus">–</div>
           </div>
 
+          <div class="card advanced" id="clickMoveCard">
+            <div class="label">Click to move</div>
+            <div class="why">Switch on, then click a point in the camera picture: that point, picked
+              FRONT or TOP by the arm chosen here (left: the vacuum, right: the fingers) -- whatever the
+              box model would say. Checked first; MOVE picks it.</div>
+            <div class="toggles">
+              <button type="button" class="toggle" id="tgClickMove" aria-pressed="false" title="On: a click on the picture is a target (crosshair). Off: the picture is only shown">
+                <span class="knob"></span>Click the picture
+              </button>
+            </div>
+            <div class="actions two">
+              <div class="segmented" role="radiogroup" aria-label="Click approach">
+                <button type="button" class="local" data-capproach="front" id="cFront" aria-pressed="true">Front</button>
+                <button type="button" class="local" data-capproach="top" id="cTop" aria-pressed="false">Top</button>
+              </div>
+              <div class="segmented" role="radiogroup" aria-label="Click arm">
+                <button type="button" class="local" data-carm="left" id="cLeft" aria-pressed="true" title="Left arm: the vacuum">Left</button>
+                <button type="button" class="local" data-carm="right" id="cRight" aria-pressed="false" title="Right arm: the fingers">Right</button>
+              </div>
+            </div>
+            <div class="hint" id="clickMoveHint">Off</div>
+          </div>
+
           <div class="card advanced" id="advanced">
             <div class="label">Move to coordinates</div>
             <div class="why">Camera coordinates, metres: the colour camera's frame, as the box picker gives

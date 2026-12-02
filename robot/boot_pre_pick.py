@@ -20,6 +20,15 @@ then the right arm at 15 % speed, then the left).
 Turn it off (boot_pre_pick:=false) when something else parks the arms:
 two nodes driving the arms at once would fight.
 
+It stands down by itself (2026-11-23) the moment something else drives the arms: the web
+GUI / pick stack is up (their robot node, click_to_move, is on the ROS graph), or the arms
+have moved by more than MOVED_BY_OTHER without it. Checked before every step, while it
+waits for the LiDAR, and while its own motion runs (that is cancelled). It used to wait out
+the LiDAR (a minute or two after a restart), then walk the right arm to navigation via home
+and the left after it -- with the web GUI already picking with the left arm (10:56:55 and
+11:18:26 on 2026-11-23: "both arms don't start from pre_pick, the right arm keeps moving for
+no reason to navigation and home").
+
 The world first (2026-11-16, the user: "don't move the hand without knowing the world;
 wait for the LiDAR, then move to navigation with obstacle avoidance"): nothing moves
 until /lidar/status says ok (the L2 spun up, its window clean, its points matching the
@@ -65,6 +74,12 @@ SAMPLE = 0.05             # s: merged trajectory resolution and check spacing
 # links that never move with the arms: their touching the map (the stand's coarse mesh in
 # its own voxels) is not a collision of the motion (click_to_move allows the same)
 STATIC_LINKS = ('openarm_body_link0', 'openarm_left_link0', 'openarm_right_link0')
+DRIVERS = ('click_to_move',)   # the web GUI's / pick stack's robot node: it drives the arms
+MOVED_BY_OTHER = 0.05     # rad: an arm moved this far while this walk did not move it
+
+
+class StandDown(Exception):
+    """Something else drives the arms: the boot walk stops and exits (not an error)."""
 
 
 def wait(future, timeout):
@@ -119,6 +134,9 @@ class BootPrePick(Node):
         self.scene = self.create_client(GetPlanningScene, '/get_planning_scene')
         self.refresh = self.create_client(Trigger, '/octomap_gater/refresh')
         self.lidar = None                            # the last /lidar/status (dict)
+        self.moving = False                          # one of ours is running
+        self.rest = None                             # the joints as this walk left them
+        self.stood_down = None
         self.create_subscription(String, '/lidar/status', self._on_lidar,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
 
@@ -127,6 +145,40 @@ class BootPrePick(Node):
             self.lidar = json.loads(msg.data)
         except ValueError:
             pass
+
+    # -- someone else driving -------------------------------------------------
+
+    def other_driver(self):
+        """Why something else drives the arms now (str), or None."""
+        if self.stood_down:
+            return self.stood_down
+        why = None
+        try:
+            names = {n for n, _ns in self.get_node_names_and_namespaces()}
+        except Exception:                            # noqa: BLE001 - (shutting down)
+            names = set()
+        hit = [d for d in DRIVERS if d in names]
+        if hit:
+            why = f'{hit[0]} (the web GUI / pick stack) is up'
+        elif not self.moving and self.rest is not None:
+            with self.lock:
+                moved = [abs(self.joints[n] - v) for n, v in self.rest.items() if n in self.joints]
+            if moved and max(moved) > MOVED_BY_OTHER:
+                why = f'the arms moved {max(moved):.2f} rad without the boot walk'
+        if why:
+            self.stood_down = why
+            self.get_logger().warn(f'{why}: the boot walk stands down and leaves the arms to it')
+        return why
+
+    def check(self):
+        if self.other_driver():
+            raise StandDown(self.stood_down)
+
+    def note_rest(self):
+        """The joints as they are now, ours to compare with (after our own moves)."""
+        with self.lock:
+            self.rest = {n: v for n, v in self.joints.items()
+                         if n.startswith('openarm_') and 'finger' not in n}
 
     # -- the world, before anything moves -------------------------------------
 
@@ -147,6 +199,7 @@ class BootPrePick(Node):
             log.info('waiting for the LiDAR (/lidar/status ok) before moving the arms...')
             said = 0.0
             while not (self.lidar or {}).get('ok'):
+                self.check()
                 if time.monotonic() > deadline:
                     why = (self.lidar or {}).get('why') or 'no /lidar/status at all'
                     log.error(f'the LiDAR is not ok after {self.args.world_timeout:.0f} s ({why}): '
@@ -160,6 +213,7 @@ class BootPrePick(Node):
                     log.info('  still waiting for the LiDAR' + (f': {why}' if why else ''))
                 time.sleep(0.5)
             log.info(f'LiDAR ok (camera agreement {self.lidar.get("camera_agree_pct")}%)')
+        self.check()
         before = self.octomap_bytes()
         if self.refresh.wait_for_service(timeout_sec=3.0):
             res = wait(self.refresh.call_async(Trigger.Request()), 5.0)
@@ -273,15 +327,31 @@ class BootPrePick(Node):
         return True
 
     def execute(self, jt):
+        self.check()
         if not self.execute_client.wait_for_server(timeout_sec=5.0):
             return False
         goal = ExecuteTrajectory.Goal()
         goal.trajectory = RobotTrajectory(joint_trajectory=jt)
-        handle = wait(self.execute_client.send_goal_async(goal), 10.0)
-        if handle is None or not handle.accepted:
-            return False
-        result = wait(handle.get_result_async(), seconds(jt.points[-1]) + 20.0)
-        return result is not None and result.result.error_code.val == MoveItErrorCodes.SUCCESS
+        self.moving = True
+        try:
+            handle = wait(self.execute_client.send_goal_async(goal), 10.0)
+            if handle is None or not handle.accepted:
+                return False
+            got = handle.get_result_async()
+            done = threading.Event()
+            got.add_done_callback(lambda _f: done.set())
+            end = time.monotonic() + seconds(jt.points[-1]) + 20.0
+            while not done.wait(0.2):
+                if self.other_driver():              # the GUI came up meanwhile: stop ours
+                    handle.cancel_goal_async()
+                    raise StandDown(self.stood_down)
+                if time.monotonic() > end:
+                    return False
+            result = got.result()
+            return result is not None and result.result.error_code.val == MoveItErrorCodes.SUCCESS
+        finally:
+            self.moving = False
+            self.note_rest()
 
     # -- the two ways there ---------------------------------------------------
 
@@ -357,6 +427,7 @@ class BootPrePick(Node):
     def checked_move(self, arm, positions):
         """cuMotion plans (plan only), the plan is checked against the map state by
         state, then executed. A MoveIt error code (FAILURE if the check fails)."""
+        self.check()
         code, jt = self.send(self.goal(arm, positions, 'cumotion', plan_only=True))
         if code != MoveItErrorCodes.SUCCESS or jt is None or not jt.points:
             return code
@@ -393,6 +464,14 @@ class BootPrePick(Node):
         return ok
 
     def run(self):
+        """True when done -- or stood down for the web GUI / pick stack."""
+        try:
+            return self._run()
+        except StandDown as why:
+            self.get_logger().info(f'boot walk stood down ({why}): nothing more moved by it')
+            return True
+
+    def _run(self):
         log = self.get_logger()
         start = time.monotonic()
         deadline = start + self.args.timeout
@@ -417,10 +496,13 @@ class BootPrePick(Node):
             goals[arm] = target
         if not goals:
             return True
+        self.note_rest()
+        self.check()
         world_deadline = time.monotonic() + self.args.world_timeout
         if not self.know_world(world_deadline):
             return False
         deadline = max(deadline, time.monotonic() + 60.0)
+        self.check()
         self.unstick(goals)
         if getattr(self, 'blocked', False):
             return False

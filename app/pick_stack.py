@@ -98,7 +98,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.utilities import remove_ros_args
-from std_msgs.msg import Bool, Empty, String
+from std_msgs.msg import Bool, Empty, Float64MultiArray, Int32, String
 from std_srvs.srv import Trigger
 
 from pick_interfaces.msg import BaseAdjust, ObjectSize, PickTarget
@@ -134,6 +134,7 @@ class PickStack(ctm_app.App):
         self.node.pick_size = None
         self.node.pick_normal = None  # ... its face's normal (world): square on first (ctm/robot.py)
         self.node.pick_face_mm = None  # ... and its face's short side, mm
+        self.node.pick_axis = None     # ... box_model/target_pose's way in (x), 3-D (ctm/robot.py)
         self._status_said = None
         ns = args.ns.rstrip('/')
         self.ns = ns
@@ -157,10 +158,21 @@ class PickStack(ctm_app.App):
         self.vacuum_on = False
         self.fails = {'xyz': None, 'outcomes': []}     # failed picks in a row, one box
         self.size_pub = pub(ObjectSize, 'held_object/size', latched)    # the GUI's dummy size
+        # the vacuum cup's size, mm (2026-11-24, the user: "publish gripper size to topic
+        # /beast_arm/vacuum_size integer value similar to how box size is published, 25 mm"):
+        # latched like the box sizes, and again every second for plain subscribers
+        self.vacuum_size_pub = pub(Int32, 'vacuum_size', latched)
+        node.create_timer(1.0, self._publish_vacuum_size, callback_group=cb)
+        self._publish_vacuum_size()
         sub(String, 'arm_state/cmd', self._on_state_cmd)
         sub(String, 'arm_action', self._on_action)
         sub(Empty, 'stop', lambda _m: self._on_action(String(data='stop')))
         sub(ObjectSize, 'held_object/size', self._on_size)
+        # the box's pose to pick by (2026-11-24): box_model/target_pose, [x y z m, roll pitch yaw
+        # deg], world frame -- position and the face's frame (x into the face, y its long edge)
+        self._target_pose = None
+        self._pose_for = None
+        sub(Float64MultiArray, 'box_model/target_pose', self._on_target_pose)
         sub(Empty, 'held_object/release', lambda _m: self.release())
         node.create_service(Trigger, f'{ns}/arm_state/get', self._on_get_state,
                             callback_group=cb)
@@ -436,6 +448,7 @@ class PickStack(ctm_app.App):
         # the octomap's frame meanwhile: the same still scene (~2 s saved)
         captured = threading.Thread(target=self.capture, daemon=True)
         captured.start()
+        asked = time.monotonic()
         answer = self.node.wait(self.detect_client.call_async(request), 30.0)
         captured.join()
         if answer is None:
@@ -447,7 +460,10 @@ class PickStack(ctm_app.App):
             return
         target = self.target = answer.target
         self.say(f'target: {answer.message}')
+        self.take_target_pose(target, asked)             # its pose, when given (2026-11-24)
+        box = self.target_box(target)                    # (as measured, before prepare_target)
         self.prepare_target(target)
+        self.carve_target(box)                           # the map without it (2026-11-24)
         self.target_pub.publish(target)
         self.report('target_found')
 
@@ -494,6 +510,115 @@ class PickStack(ctm_app.App):
                      f'{"right" if TOOL_ARM[tool] == "left" else "left"} arm is not moved '
                      f'for a pick')
 
+    CARVE_DEPTH_M = 0.06            # a box whose depth was not seen: this deep
+
+    @classmethod
+    def target_box(cls, target):
+        """The box being picked as (centre, into, long, half sizes) m in the world, from
+        the picker's target -- its face's centre (position), normal (out of the face),
+        long edge, face size (face_mm) and depth (box_mm[2]; CARVE_DEPTH_M when not seen)
+        -- or None when the face is not known (a click, a plan box)."""
+        n = np.array([target.face_normal.x, target.face_normal.y, target.face_normal.z], float)
+        if not np.all(np.isfinite(n)) or np.linalg.norm(n) < 0.5:
+            return None
+        n = n / np.linalg.norm(n)
+        face = sorted((float(v) for v in target.face_mm if v > 0), reverse=True)
+        mm = [float(v) for v in target.box_mm]
+        if len(face) < 2:
+            face = sorted((v for v in mm[:2] if v > 0), reverse=True)
+        if len(face) < 2:
+            return None
+        deep = (mm[2] if len(mm) == 3 and mm[2] > 0 else 1000.0 * cls.CARVE_DEPTH_M) / 1000.0
+        lg = np.array([target.face_long.x, target.face_long.y, target.face_long.z], float)
+        if not np.all(np.isfinite(lg)) or np.linalg.norm(lg) < 0.5:
+            lg = np.zeros(3)                             # (the gater picks one square to it)
+        p = np.array([target.position.x, target.position.y, target.position.z], float)
+        into = -n
+        return (tuple(p + into * deep / 2.0), tuple(into), tuple(lg),
+                (deep / 2.0, face[0] / 2000.0, face[1] / 2000.0))
+
+    def carve_target(self, box):
+        """The map again without the box being picked (2026-11-24, the user: "everything
+        in camera except the object that is going to be picked should be in octomap"): so
+        the box on the cup does not stand in its own copy on the way out, and nothing else
+        -- the table, the boxes beside it -- is let through for it. --carve-target off:
+        as before (the box stays in the map). False if not done."""
+        node = self.node
+        if box is None or str(getattr(node.args, 'carve_target', 'on')).lower() == 'off' \
+                or not hasattr(node, 'exclude_from_map'):
+            return False
+        node.exclude_from_map(box)
+        time.sleep(0.1)                                  # (before the refresh reaches the gater)
+        message = node.rebuild_octomap()
+        c, _into, _lg, half = box
+        self.say(f'the octomap again without the box being picked ({2000 * half[1]:.0f} x '
+                 f'{2000 * half[2]:.0f} x {2000 * half[0]:.0f} mm at x={c[0]:+.3f} y={c[1]:+.3f} '
+                 f'z={c[2]:+.3f}): {message}')
+        return True
+
+    def _publish_vacuum_size(self):
+        """<ns>/vacuum_size (std_msgs/Int32): the suction cup's diameter, mm (--vacuum-size-mm)."""
+        self.vacuum_size_pub.publish(
+            Int32(data=int(round(float(getattr(self.node.args, 'vacuum_size_mm', 25))))))
+
+    # -- the box's pose to pick by (box_model/target_pose, 2026-11-24) ------------
+
+    POSE_MATCH_M = 0.05      # a pose this near the detected box is this box's (else another's)
+    POSE_WAIT_S = 1.0        # after the detection's answer, this long for its pose
+
+    @staticmethod
+    def pose_rotation(roll_deg, pitch_deg, yaw_deg):
+        """ROS roll / pitch / yaw (degrees, about the fixed x, y, z) -> 3x3: R = Rz Ry Rx."""
+        r, p, y = (np.radians(float(v)) for v in (roll_deg, pitch_deg, yaw_deg))
+        rx = np.array([[1, 0, 0], [0, np.cos(r), -np.sin(r)], [0, np.sin(r), np.cos(r)]])
+        ry = np.array([[np.cos(p), 0, np.sin(p)], [0, 1, 0], [-np.sin(p), 0, np.cos(p)]])
+        rz = np.array([[np.cos(y), -np.sin(y), 0], [np.sin(y), np.cos(y), 0], [0, 0, 1]])
+        return rz @ ry @ rx
+
+    def _on_target_pose(self, msg):
+        d = [float(v) for v in msg.data]
+        if len(d) < 6 or not all(np.isfinite(d[:6])):
+            self.node.get_logger().warn(f'box_model/target_pose: want 6 numbers, got {d}')
+            return
+        self._target_pose = {'xyz': np.array(d[:3]), 'rpy': d[3:6],
+                             'R': self.pose_rotation(*d[3:6]), 't': time.monotonic()}
+
+    def take_target_pose(self, target, asked, wait=None):
+        """The user (2026-11-24): "/beast_arm/box_model/target_pose is where pose and
+        orientation of box is going to be given, use that for pick". A pose that came after
+        the detection was asked (`asked`, time.monotonic()) and lies within POSE_MATCH_M of
+        its box goes into the target: its position, the face's normal (minus the pose's x) and
+        long edge (its y); the approach then tries straight along its x first (ctm/robot.py
+        candidates: the cup flat on the face, also on a box lying turned or tipped). A TOP pick
+        keeps coming straight down. True if taken."""
+        if target.approach == PickTarget.APPROACH_TOP:
+            return False
+        deadline = time.monotonic() + (self.POSE_WAIT_S if wait is None else wait)
+        pose = self._target_pose
+        while (pose is None or pose['t'] < asked) and time.monotonic() < deadline:
+            time.sleep(0.02)
+            pose = self._target_pose
+        if pose is None or pose['t'] < asked:
+            self.node.get_logger().info('no box_model/target_pose for this box: the target\'s '
+                                        'face as measured')
+            return False
+        here = np.array([target.position.x, target.position.y, target.position.z], float)
+        off = float(np.linalg.norm(pose['xyz'] - here))
+        if off > self.POSE_MATCH_M:
+            self.say(f'box_model/target_pose is {100 * off:.0f} cm from the detected box - another '
+                     f'box\'s; not used', True)
+            return False
+        x, y = pose['R'][:, 0], pose['R'][:, 1]
+        target.position.x, target.position.y, target.position.z = (float(v) for v in pose['xyz'])
+        target.face_normal.x, target.face_normal.y, target.face_normal.z = (float(v) for v in -x)
+        target.face_long.x, target.face_long.y, target.face_long.z = (float(v) for v in y)
+        self._pose_for = (tuple(round(float(v), 4) for v in pose['xyz']), x.copy())
+        r, p_, yw = pose['rpy']
+        self.say(f'picking by box_model/target_pose: x={pose["xyz"][0]:+.3f} y={pose["xyz"][1]:+.3f} '
+                 f'z={pose["xyz"][2]:+.3f}, roll {r:+.0f} pitch {p_:+.0f} yaw {yw:+.0f} deg '
+                 f'(the cup in along x {np.round(x, 2).tolist()})')
+        return True
+
     def prepare_target(self, target):
         """The model's target, made explicit: the tool and its arm (whatever
         the model said), and the known box matched to the measured face (for
@@ -512,6 +637,12 @@ class PickStack(ctm_app.App):
         n = np.array([target.face_normal.x, target.face_normal.y, target.face_normal.z], float)
         self.node.pick_normal = (n if target.approach != PickTarget.APPROACH_TOP
                                  and np.linalg.norm(n) > 0.5 else None)
+        # the pose's own way in (take_target_pose), for this box only: the same position
+        pf = self._pose_for
+        here = tuple(round(float(v), 4) for v in (target.position.x, target.position.y,
+                                                 target.position.z))
+        self.node.pick_axis = (pf[1] if pf is not None and pf[0] == here
+                               and self.node.pick_normal is not None else None)
         # the face's short side: the cup must stay on it (ctm/touch.py)
         sides = [float(v) for v in target.face_mm if v > 0]
         self.node.pick_face_mm = min(sides) if sides else None
@@ -534,9 +665,17 @@ class PickStack(ctm_app.App):
         box, err = box_match.match(known, face, loose=target.approach == PickTarget.APPROACH_TOP)
         k = ' x '.join(f'{v:.0f}' for v in known)
         if box is None:
+            # (2026-11-25: a 72 x 53 face, the saved size 125 x 125 x 54 -- attached by the
+            # tool's direction it was 125 x 125 square to the tool, in the neighbours' voxels:
+            # every plan home refused, the arm left out with the box. The box on the cup is
+            # the one seen: its face as measured, the saved size's depth unless the model saw
+            # one -- and that, not the saved size, goes into the planners)
             self.say(f'the face seen ({face[0]:.0f} x {face[1]:.0f} mm) is no face of the '
-                     f'{k} mm box (off by {err:.0f} mm) - attached by the tool\'s direction',
-                     True)
+                     f'{k} mm box (off by {err:.0f} mm) - the box seen is attached, not that '
+                     f'size', True)
+            seen = model_mm if len(model_mm) == 3 and min(model_mm[:2]) > 0 else \
+                [max(face), min(face), 0.0]
+            self._held_from_model(target, seen, depth_mm=known[2], wins=True)
             return
         target.box_mm = [float(v) for v in box]
         f = target.face_long
@@ -551,7 +690,7 @@ class PickStack(ctm_app.App):
                                                     target.face_long.z]),
                                   'box_mm': tuple(float(v) for v in target.box_mm)}
 
-    def _held_from_model(self, target, model_mm):
+    def _held_from_model(self, target, model_mm, depth_mm=None, wins=False):
         """No held_object/size (2026-11-17): the box the model measured is the
         box attached at the contact -- before, nothing was, and the way out, the
         retrace and the drop leg were planned for the bare tool with a box on
@@ -561,9 +700,13 @@ class PickStack(ctm_app.App):
         node.pick_size (height x width x depth m, 'box model'), each side
         --held-margin-mm larger, an unseen depth --held-depth-mm: too big only
         makes the planners keep more clear. Nothing moves differently before
-        the contact. --held-size off: nothing (as before)."""
+        the contact. --held-size off: nothing (as before).
+
+        depth_mm: the depth taken when the model did not see it (instead of
+        --held-depth-mm); wins: this size is attached even with a held_object/size
+        given (2026-11-25: the face seen is no face of that size)."""
         args = self.node.args
-        if str(getattr(args, 'held_size', 'model') or 'model').lower() == 'off':
+        if str(getattr(args, 'held_size', 'model') or 'model').lower() == 'off' and not wins:
             return
         if len(model_mm) != 3 or min(model_mm[:2]) <= 0:
             return                                       # the model measured no box
@@ -574,7 +717,8 @@ class PickStack(ctm_app.App):
         long_w /= np.linalg.norm(long_w)
         margin = max(0.0, float(getattr(args, 'held_margin_mm', 10.0)))
         seen = model_mm[2] > 0
-        deep = model_mm[2] if seen else max(0.0, float(getattr(args, 'held_depth_mm', 150.0)))
+        deep = model_mm[2] if seen else max(0.0, float(
+            depth_mm if depth_mm else getattr(args, 'held_depth_mm', 150.0)))
         box = (model_mm[0] + margin, model_mm[1] + margin, deep + margin)
         # height x width x depth, held_object/size's order: a front face's long
         # edge level -> it is the width and across it the height (upright: the
@@ -585,7 +729,8 @@ class PickStack(ctm_app.App):
             hwd = (box[1], box[0], box[2])
         else:
             hwd = (box[0], box[1], box[2])
-        self.node.pick_size = {'hwd': tuple(v / 1000.0 for v in hwd), 'source': 'box model'}
+        self.node.pick_size = {'hwd': tuple(v / 1000.0 for v in hwd),
+                               'source': 'the box seen' if wins else 'box model', 'wins': wins}
         self.node.pick_box = {'long': long_w, 'box_mm': box}
         self.say(f'box model: {model_mm[0]:.0f} x {model_mm[1]:.0f} mm on the face, '
                  + (f'{model_mm[2]:.0f} mm deep' if seen else
@@ -848,15 +993,18 @@ class PickStack(ctm_app.App):
             self.phase(f'{arm} check')
             held = contact.get('held')
             result.update(held=held, held_g=contact.get('held_g'))
+            # (2026-11-24) only a weighing that found the box is passed on: "empty" made the
+            # picker's camera call a box gone with the cup "dropped" -- the weighing reads
+            # nothing with the box on the cup, and the pick was made again and again
             picked, outcome, message, verdict = verified if verified is not None else \
-                self.verify_pick({True: 'held', False: 'empty'}.get(held, ''))
+                self.verify_pick({True: 'held'}.get(held, ''))
             result.update(picked=picked, outcome=outcome, message=message, verdict=verdict)
             if picked is True:
                 status = 'pick_complete'
             elif picked is False:
                 status = f'pick_failed: {outcome} - {message}'
-            elif outcome == 'no_check':                  # no camera check: contact + weight
-                ok = felt and held is not False
+            elif outcome == 'no_check':                  # no camera check: the contact
+                ok = felt                                # (a weighing of nothing never undoes it)
                 result['picked'] = ok
                 result['outcome'] = 'success' if ok else 'no_contact' if not felt else 'empty'
                 status = 'pick_complete' if ok else \
@@ -937,6 +1085,13 @@ def make_parser():
                         help='arm_state is published on every change and this often, s')
     parser.add_argument('--ns', default='/beast_arm',
                         help='every topic and service goes under this')
+    parser.add_argument('--carve-target', choices=['on', 'off'], default='on',
+                        help='cut the box being picked out of the octomap once chosen (and rebuild '
+                             'it): the box on the cup is then checked against everything else '
+                             '-- the table, the boxes beside it (2026-11-24)')
+    parser.add_argument('--vacuum-size-mm', type=int, default=25,
+                        help='the suction cup\'s diameter, mm: published on <ns>/vacuum_size '
+                             '(std_msgs/Int32, latched, and every second)')
     parser.add_argument('--status-topic', default=None,
                         help='where the pick results go (pick_complete, ...); default '
                              '<ns>/arm_action/status')

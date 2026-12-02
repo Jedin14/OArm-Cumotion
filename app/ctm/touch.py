@@ -19,8 +19,20 @@ from ctm.common import (ARM_REACH, BASE_FRAME, TOOL_ARM, NUDGE, arm_joints, deco
 from ctm import armcal
 from ctm import box_match
 from ctm import reach_fast
+from ctm import tip_learn
 from ctm import tip_vision
 from ctm.corrections import learned_correction, save_correction
+
+# The camera's "other" sideways direction (roughly towards it) comes from the depth
+# readings on the tool; with only a few the replays of 10-27/28 read +54 mm (14-17 px)
+# where the colour outline across agreed with itself to 1 mm. Fewer than this: that
+# direction is not measured (left as the encoders have it, and not learned).
+OTHER_MIN_PX = 150
+
+
+def held_id(arm):
+    """The held box's planning-scene id (as ctm/robot.py names it)."""
+    return f'held_{arm}'
 
 try:                                 # per arm since 2026-11-17 (the left 5 cm bracket)
     from ctm.common import arm_reach
@@ -32,7 +44,7 @@ except ImportError:                  # (an older common.py: one reach for both)
 # fingers, this arm only) may touch the octomap; everything before it is
 # checked for every link.
 NEAR = 0.03
-REWEIGH = 0.01    # after the press: back off this far past NEAR, then onto it (to weigh)
+REWEIGH = 0.01    # (unused since 2026-11-24: the back-off goes straight to NEAR, no dip)
 # A press that stopped this far before the measured surface did not reach the
 # box: its weighing is not believed and it presses again. The weighing read
 # 46-119 g "on the cup" with the cup 2.5 cm above the box -- each pick then
@@ -53,6 +65,22 @@ CORRECT_AT = 0.05
 # contact finds the face anyway (2026-10-26); the case it guards against was
 # 26 mm beside a box (2026-10-14).
 MAX_LEFT = 0.010
+# TOP DOWN (2026-11-26): the wrist's turn down must end on the arm posture the reach
+# check verified -- every joint within this, rad. The level pose up there was the IK
+# answer seeded with that posture; at the edge of reach MoveIt gave ANOTHER posture
+# (12:07 and 12:13: j1-j3 ~3 rad off, j3 at its limit), the turn ended in it, the line
+# in did not solve from there (12:07) and the checks, still against the verified
+# joints, read "a joint is 3020 mrad off its command" and gave up (12:13).
+TURN_SAME = 0.15
+
+
+def _posture_off(q, ref):
+    """The largest joint difference between q and ref, rad (inf if either is missing)."""
+    if q is None or ref is None or len(q) != len(ref):
+        return float('inf')
+    return max(abs(float(a) - float(b)) for a, b in zip(q, ref))
+
+
 # A checked plan whose start is this far from where the arm is (rad, any joint)
 # is flown from where the arm is: a short joint move onto its start first
 # (node.lead_in, not collision checked: at most ~3 cm at the tool, from pre_pick
@@ -139,6 +167,12 @@ class TouchMixin:
         learned, _used, taught = learned_correction(arm, point, self.mode_name(),
                                                     self.arm_models.tag(arm))
         aim = point + learned
+        # (the camera's view of this pick, for _camera_sees_tip: the way in not known yet)
+        self._view = (np.asarray(point, float), None)
+        # what the camera has seen the tip do at picks near here (ctm/tip_learn.py)
+        cam = self._cam_learned(arm, point)
+        if cam is not None:
+            aim = aim + cam['correction']
         if self.top_down:
             # TOP DOWN went in too deep along x, straight ahead (2026-11-06: the user
             # asked for it 1.5 cm back): --top-x-offset, world x. (TEACH saves its
@@ -148,6 +182,214 @@ class TouchMixin:
 
     def mode_name(self):
         return 'top-down' if self.top_down else 'level'
+
+    def _seal_push(self, arm, tcp_now, way, quat):
+        """Once the press has felt the box: on along the tool --seal-push more, slowly, so the
+        soft cup squashes enough to seal (2026-11-24). The press stops at the first touch, and
+        the cup then often held nothing: the second press "5 mm deeper" got the box (14:49:56 ->
+        14:50:10, 223 g) -- but that press came from the weighing, which also pressed again on
+        boxes already held. Now one press goes to the depth. m pushed, or 0."""
+        node, args = self.node, self.node.args
+        seal = float(_opt(args, 'seal_push', 0.011))
+        if seal <= 0:
+            return 0.0
+        way = np.asarray(way, float) / np.linalg.norm(way)
+        target = np.asarray(tcp_now[:3, 3], float) + way * seal
+        free = self._press_hand_free(quat, way, arm)
+        with (node.press_touching(arm) if free else contextlib.nullcontext()):
+            moved = node.line_move(arm, target, quat, f'{arm} seal', speed=0.01)
+        if moved is None:
+            self.say(f'{arm} arm: could not push the cup {1000 * seal:.0f} mm more to seal - holding '
+                     f'where it touched')
+            return 0.0
+        node.settle(arm, moved, timeout=0.3)
+        return seal
+
+    def _past_contact(self):
+        """How far past the measured surface the press may go, m: --past-contact, TOP DOWN
+        --top-past-contact (2026-11-24, the user: "make sure to go lower to the point it is
+        supposed to pick from else it won't touch": 5 of 6 top-down presses went the whole
+        2 cm past the box top without feeling it). It stops as soon as it feels the box."""
+        args = self.node.args
+        if self.top_down:
+            return float(getattr(args, 'top_past_contact', None) or args.past_contact)
+        return float(args.past_contact)
+
+    def _past_list(self):
+        """The press depths past the surface to try, deepest first (then 2 cm, 1 cm, 3 mm)."""
+        past = self._past_contact()
+        return list(dict.fromkeys((past, min(past, 0.02), min(past, 0.01), min(past, 0.003))))
+
+    # -- camera-learned tip corrections (ctm/tip_learn.py, 2026-11-24) ------------------
+
+    def _learn_on(self):
+        return str(getattr(self.node.args, 'tip_learn', 'off')) != 'off' and self._camera_sees_tip()
+
+    def _camera_sees_tip(self):
+        """Can the camera's tip check be used for this pick? Not TOP DOWN (unless
+        --tip-vision-top on): from the camera the tool hangs in front of the stack, and the
+        check found "the tool" in the boxes' print behind it (2026-11-24 14:16:15, the real cup
+        well above) -- its across readings were noise and moved the cup sideways.
+        Nor a pick the camera sees the tool nearly end-on (its line of sight within
+        --tip-vision-min-angle, 30 deg, of the tool's axis): 2026-11-24 19:19-19:29, after the
+        auto calibration, the front picks at the stack were seen 7-24 deg off the tool's axis --
+        the cup hidden behind the hand, "the tip" read off the top of the hand and bracket, 5-15
+        mm high -- and the check moved the cup down onto "the line": 13-27 mm below the box's
+        centre (the user: "2 cm lower than the centre"), where the arm model had it right."""
+        if self.top_down:
+            return str(getattr(self.node.args, 'tip_vision_top', 'off')) == 'on'
+        side = self._view_side_on_deg()
+        return side is None or side >= float(getattr(self.node.args, 'tip_vision_min_angle', 30.0))
+
+    def _view_side_on_deg(self):
+        """Degrees between the camera's line of sight to this pick's point and the tool's
+        axis (the way in; before it is known, into the face the picker measured), or None
+        when one of them is not known."""
+        point, way = getattr(self, '_view', None) or (None, None)
+        if point is None:
+            return None
+        node = self.node
+        if way is None:
+            normal = getattr(node, 'pick_normal', None)
+            if normal is None:
+                return None
+            way = -np.asarray(normal, float)
+        way = np.asarray(way, float)
+        cam = self._camera_origin()
+        if cam is None or float(np.linalg.norm(way)) < 1e-9:
+            return None
+        ray = np.asarray(point, float) - cam
+        if float(np.linalg.norm(ray)) < 1e-6:
+            return None
+        c = abs(float(ray @ way)) / (float(np.linalg.norm(ray)) * float(np.linalg.norm(way)))
+        return math.degrees(math.acos(min(1.0, c)))
+
+    def _camera_origin(self):
+        """Where the colour camera is (world), or None."""
+        node = self.node
+        frame = 'camera_color_optical_frame'
+        try:
+            _color, _depth, info = node.latest()     # (a fake without it: the default)
+            if info is not None and info.header.frame_id:
+                frame = info.header.frame_id
+        except Exception:                            # noqa: BLE001 - the default frame then
+            pass
+        look = getattr(node, 'lookup', None)
+        t = look(BASE_FRAME, frame) if look is not None else None
+        return None if t is None else np.asarray(t[:3, 3], float)
+
+    @staticmethod
+    def _measured_part(seen, vec):
+        """`vec` (sideways, m) along the directions the camera really measured only: across,
+        and the other one when the depth carried it. Along a direction it did not measure the
+        'seen' tip is just the encoders' -- moving on it undid the deliberate aim (the learned
+        and taught corrections), 16 mm at 14:16:16 on 2026-11-24."""
+        vec = np.asarray(vec, float)
+        dirs = [np.asarray(seen['across'], float)]
+        if seen.get('other_from') == 'depth':
+            dirs.append(np.asarray(seen['other'], float))
+        out = np.zeros(3)
+        for u in dirs:
+            u = u / max(float(np.linalg.norm(u)), 1e-9)
+            out += float(u @ vec) * u
+        return out
+
+    def _cam_learned(self, arm, point):
+        """The camera-learned correction for this arm and mode at `point` (a
+        tip_learn.predict() dict, also kept in self.cam_pred[arm] with the point),
+        or None when --tip-learn is off or it cannot be read."""
+        if not hasattr(self, 'cam_pred'):
+            self.cam_pred = {}
+        self.cam_pred[arm] = None
+        if not self._learn_on():
+            return None
+        try:
+            pred = tip_learn.predict(arm, self.mode_name(), point,
+                                     tip_learn.fingerprint(arm, self.arm_models.tag(arm)))
+        except Exception as exc:                     # noqa: BLE001 - never stop a pick for it
+            self.node.get_logger().warn(f'tip_learn: {exc}')
+            return None
+        self.cam_pred[arm] = dict(pred, point=np.asarray(point, float))
+        return pred
+
+    def _cam_skip(self, arm, point):
+        """True: the camera is not needed at this pick -- the spot is learned (the
+        samples near it agree), and it is not this spot's turn for a re-check."""
+        pred = (getattr(self, 'cam_pred', None) or {}).get(arm)
+        if not self._learn_on() or not pred:
+            return False
+        if not hasattr(self, 'tip_rechecks'):
+            self.tip_rechecks = tip_learn.Rechecks(
+                int(getattr(self.node.args, 'tip_learn_recheck', tip_learn.RECHECK_EVERY)))
+        if not pred['learned']:
+            self.tip_rechecks.reset(arm, self.mode_name(), point)
+            return False
+        return not self.tip_rechecks.due(arm, self.mode_name(), point)
+
+    def _trusted_seen(self, seen):
+        """A measure_tip_now() result with the "other" direction taken back to the
+        encoders' value when too few depth readings carried it (OTHER_MIN_PX)."""
+        if not seen or not seen.get('ok') or seen.get('other_from') != 'depth':
+            return seen
+        if int(seen.get('n_depth') or 0) >= OTHER_MIN_PX:
+            return seen
+        seen = dict(seen)
+        seen['tip'] = np.asarray(seen['tip'], float) - np.asarray(seen['other'], float) * float(
+            seen.get('other_off') or 0.0)
+        seen['other_off'] = 0.0
+        seen['other_from'] = f'model ({int(seen.get("n_depth") or 0)} depth px)'
+        return seen
+
+    def _fresh_tip_bg(self, arm, point):
+        """self.tip_bg: the view now (colour + depth), taken with the arm away from the
+        box (its tip > 15 cm from the point), for this pick's tip checks. None otherwise
+        (then the frame the click came from, as before)."""
+        node = self.node
+        try:
+            tip = node.fingertip(arm)
+            if tip is None or float(np.linalg.norm(np.asarray(tip) - np.asarray(point, float))) < 0.15:
+                return
+            color, _d, _info = node.latest()
+            if color is None:
+                return
+            spot = getattr(self, '_spot_depth', None)
+            if spot is not None and time.monotonic() - spot[1] < 5.0:
+                depth = spot[0]
+            else:
+                depth, _last = node.averaged_depth(3)
+            self.tip_bg = {'arm': arm, 'color': decode_image(color), 'depth': depth,
+                           'when': time.monotonic()}
+        except Exception as exc:                     # noqa: BLE001 - the old background then
+            node.get_logger().warn(f'tip check background: {exc}')
+
+    def _learn_sample(self, arm, seen, way, label):
+        """Remember one look (ctm/tip_learn.py): where the camera saw the tip minus
+        where the encoders put it, along the directions it really measured."""
+        if not self._learn_on() or not seen or not seen.get('ok') or seen.get('pred') is None:
+            return
+        way = np.asarray(way, float) / np.linalg.norm(way)
+        error = np.asarray(seen['tip'], float) - np.asarray(seen['pred'], float)
+        lateral = error - (error @ way) * way
+        if float(np.linalg.norm(lateral)) > float(getattr(self.node.args, 'tip_vision_max', 0.03)):
+            return                                   # a misreading (or the arm model is far off)
+        dirs = [seen['across']] + ([seen['other']] if seen.get('other_from') == 'depth' else [])
+        pred = (getattr(self, 'cam_pred', None) or {}).get(arm) or {}
+        point = pred.get('point') if pred.get('point') is not None else seen['tip']
+        try:
+            fp = tip_learn.fingerprint(arm, self.arm_models.tag(arm))
+            sample = tip_learn.make_sample(
+                arm, self.mode_name(), point, error, dirs, fp, how=seen.get('how', 'colour'),
+                at=label, extra={'n_depth': int(seen.get('n_depth') or 0),
+                                 'width_mm': round(1000 * float(seen.get('width') or 0.0), 1)})
+            n = tip_learn.record(sample)
+        except Exception as exc:                     # noqa: BLE001 - never stop a pick for it
+            self.node.get_logger().warn(f'tip_learn: not saved: {exc}')
+            return
+        across = 1000 * float(lateral @ np.asarray(seen['across'], float))
+        other = 1000 * float(lateral @ np.asarray(seen['other'], float))
+        self.say(f'{arm} arm: camera saw the real tip {across:+.1f} mm across'
+                 + (f', {other:+.1f} mm the other way' if len(dirs) > 1 else '')
+                 + f' from where the encoders put it at {label}; remembered ({n} looks kept)')
 
     def check_pick(self, check, in_job=False):
         """Right after a click: can its arm touch that point -- reach, a
@@ -726,7 +968,7 @@ class TouchMixin:
         to_face = max(0.0, float((surface - here) @ way))
         if mode != 'cartesian':
             needed = to_face + 0.003                     # (the surface along this line, +3 mm)
-        pasts = list(dict.fromkeys((past, min(past, 0.01), min(past, 0.003))))
+        pasts = list(dict.fromkeys((past, min(past, 0.02), min(past, 0.01), min(past, 0.003))))
         hand_ok = self._press_hand_free(quat, way, arm) and hasattr(node, 'press_is_coaxial')
         for p in pasts:
             target = surface + way * p
@@ -882,8 +1124,7 @@ class TouchMixin:
             # since the 5 cm bracket, met the face's voxels: the 17:35 press refusal)
             hand_free = self._press_hand_free(quat_c, way, arm)
             with (node.press_touching(arm) if hand_free else node.fingers_touching(arm)):
-                for beyond in dict.fromkeys((args.past_contact, min(args.past_contact, 0.01),
-                                             min(args.past_contact, 0.003))):
+                for beyond in self._past_list():
                     fraction, press_t, _f = node.cartesian_plan(arm, con_c + way * beyond,
                                                                 quat_c, start_joints=near_joints)
                     if fraction >= 0.98:
@@ -1282,9 +1523,15 @@ class TouchMixin:
         if self.arm_models.has(arm):
             tip_pred = tip_pred + self.arm_models.tip_shift(arm, node.arm_positions(arm),
                                                             node.args.tip_offsets[arm])
-        bg_color = self.frame[0]
-        bg_depth = self.frame[1] if depth is not None and self.frame[1].shape == depth.shape \
-            else None
+        bg_color, bg_depth = self.frame[0], self.frame[1]
+        fresh = getattr(self, 'tip_bg', None)
+        if fresh and fresh.get('arm') == arm and time.monotonic() - fresh['when'] < 180.0 \
+                and fresh['color'].shape == bg_color.shape:
+            bg_color = fresh['color']                # this pick's own view without the arm
+            if fresh.get('depth') is not None:
+                bg_depth = fresh['depth']
+        bg_depth = bg_depth if depth is not None and bg_depth is not None \
+            and bg_depth.shape == depth.shape else None
         result = tip_vision.measure_tip_rgb(color, bg_color, info, t_wo, tip_pred, axis, way,
                                             depth=depth, depth_bg=bg_depth)
         result['pred'] = tip_pred
@@ -1307,17 +1554,22 @@ class TouchMixin:
         shift (zero if it was already on the line), or None if the camera
         could not see the tip (then the arm model, as before)."""
         node, args = self.node, self.node.args
+        self._view = (np.asarray(want, float), np.asarray(way, float))
         mode = getattr(args, 'tip_vision', 'log')
-        if mode in (False, None, 'off') or self.frame is None:
+        if mode in (False, None, 'off') and self._learn_on():
+            mode = 'on'                      # --tip-learn: look, move onto the line, remember
+        if mode in (False, None, 'off') or self.frame is None or not self._camera_sees_tip():
             return None
+        way = np.asarray(way, float) / np.linalg.norm(way)
         shift = np.zeros(3)
         self.vision_miss = None              # what is left after the last move, m
         if mode == 'log':
             # measure and keep (for tuning on the robot's own pictures), move nothing
-            seen = self.measure_tip_now(arm, way)
+            seen = self._trusted_seen(self.measure_tip_now(arm, way))
             if seen is not None and seen.get('ok'):
+                self._learn_sample(arm, seen, way, label)
                 err = np.asarray(seen['tip']) - np.asarray(want)
-                lat = err - (err @ way) * way
+                lat = self._measured_part(seen, err - (err @ way) * way)
                 self.say(f'{arm} arm: camera (log only) sees the tip {1000 * np.linalg.norm(lat):.1f}'
                          f' mm off the line at {label}: across {1000 * (lat @ seen["across"]):+.1f}'
                          f', other {1000 * (lat @ seen["other"]):+.1f} mm ({seen["other_from"]})')
@@ -1325,17 +1577,35 @@ class TouchMixin:
                 self.say(f'{arm} arm: camera (log only) at {label}: '
                          f'{(seen or {}).get("why", "no frame")}')
             return None
+        prev_miss, last_lat = None, None
         for attempt in range(3):
-            seen = self.measure_tip_now(arm, way)
+            seen = self._trusted_seen(self.measure_tip_now(arm, way))
             if seen is None or not seen.get('ok'):
                 why = (seen or {}).get('why', 'no frame')
                 if attempt == 0:
-                    self.say(f'{arm} arm: camera check at {label}: {why} - using the arm model')
+                    learned = (getattr(self, 'cam_pred', None) or {}).get(arm)
+                    self.say(f'{arm} arm: camera check at {label}: {why} - '
+                             + ('using what it learned near here' if learned and learned['near']
+                                else 'using the arm model'))
                     return None
                 break
+            if attempt == 0:
+                self._learn_sample(arm, seen, way, label)
             err = np.asarray(seen['tip']) - np.asarray(want)
-            lat = err - (err @ way) * way
+            lat = self._measured_part(seen, err - (err @ way) * way)
             miss = float(np.linalg.norm(lat))
+            if prev_miss is not None and miss > prev_miss + 0.0005:
+                # the move made it worse (a misreading either time): back to where it was
+                self.say(f'{arm} arm: the camera\'s move made it worse ({1000 * prev_miss:.1f} -> '
+                         f'{1000 * miss:.1f} mm); going back')
+                shift = shift + last_lat
+                if node.line_or_step(arm, command + shift, quat, f'{arm} back onto the line',
+                                     speed=0.02) is None:
+                    shift = shift - last_lat
+                    self.vision_miss = miss
+                else:
+                    self.vision_miss = prev_miss
+                return shift
             self.vision_miss = miss
             if miss > args.tip_vision_max:
                 self.say(f'{arm} arm: the camera puts the tip {1000 * miss:.0f} mm off the line '
@@ -1350,12 +1620,13 @@ class TouchMixin:
                               speed=0.02) is None:
                 shift = shift + lat
                 break
+            prev_miss, last_lat = miss, lat
             self.vision_miss = None              # moved: unknown until measured again
         if self.vision_miss is None:             # the last move was not measured after
-            seen = self.measure_tip_now(arm)
+            seen = self._trusted_seen(self.measure_tip_now(arm, way))
             if seen is not None and seen.get('ok'):
                 err = np.asarray(seen['tip']) - np.asarray(want)
-                self.vision_miss = float(np.linalg.norm(err - (err @ way) * way))
+                self.vision_miss = float(np.linalg.norm(self._measured_part(seen, err - (err @ way) * way)))
         return shift
 
     def _top_vision_fix(self, arm, aim, way, standoff, approach, quat, offset):
@@ -1407,7 +1678,13 @@ class TouchMixin:
         """TOP DOWN: the pose to fly to -- the tip `standoff` above the point,
         the tool level (pointing away from the camera, like a front touch),
         from which the wrist turns down in place (in 10 deg steps, the path
-        checked). {'joints', 'tcp', 'quat', 'via'} or None."""
+        checked). {'joints', 'tcp', 'quat', 'via'} or None.
+
+        2026-11-26: kept only if the turn down ENDS ON down_q, the posture the
+        reach check verified (TURN_SAME). The level joints are first those the
+        turn reached going BACK from down_q (the same posture by construction),
+        the IK answer seeded with down_q only after that -- alone, it put the arm
+        in another posture ~3 rad away at the edge of reach (12:07, 12:13)."""
         node = self.node
         ray = np.asarray(aim, float) - np.asarray(origin, float)
         ray[2] = 0.0
@@ -1416,15 +1693,26 @@ class TouchMixin:
         tcp = node.tcp_for_tip(tip, ray, arm)
         for roll in (0, 90, -90, 180):
             quat = quat_from_matrix(tool_frame_along(ray, math.radians(roll)))
-            q = node.solve_ik(arm, tcp, quat, down_q)
-            if q is None:
-                continue
             via = node.turn_steps(tcp, quat, down_tcp, down_quat)
-            fraction, _t, _end = node.cartesian_plan(arm, down_tcp, down_quat, start_joints=q,
-                                                     via=via)
-            if fraction >= 0.98:
-                return {'joints': q, 'tcp': tcp, 'quat': quat, 'via': via}
+            for q in self._level_starts(arm, tcp, quat, down_q, down_tcp, down_quat):
+                fraction, _t, end = node.cartesian_plan(arm, down_tcp, down_quat,
+                                                        start_joints=q, via=via)
+                if fraction >= 0.98 and _posture_off(end, down_q) <= TURN_SAME:
+                    return {'joints': q, 'tcp': tcp, 'quat': quat, 'via': via}
         return None
+
+    def _level_starts(self, arm, tcp, quat, down_q, down_tcp, down_quat):
+        """The level joints _level_above tries for one roll: where the wrist's turn
+        UP from down_q ends (the whole turn solved, checked), then the IK answer
+        seeded with down_q (as before 2026-11-26)."""
+        node = self.node
+        back = node.turn_steps(down_tcp, down_quat, tcp, quat)
+        fraction, _t, q = node.cartesian_plan(arm, tcp, quat, start_joints=down_q, via=back)
+        if fraction >= 0.999 and q is not None:
+            yield [float(v) for v in q]
+        q = node.solve_ik(arm, tcp, quat, down_q)
+        if q is not None:
+            yield q
 
     def vacuum(self, arm, on):
         """The vacuum: on before the cup goes in, off at the drop. The pick
@@ -1450,6 +1738,12 @@ class TouchMixin:
         elif err > min_g:
             self.say(f'{arm} arm: the torques are too unsteady to weigh the box '
                      f'({grams:+.0f} +- {err:.0f} g) - the camera will tell')
+        elif self.LIGHT_G <= grams < min_g:
+            # an empty box weighs ~30 g, and the cup has read up to +13 g holding nothing
+            # (2026-11-23): not "nothing" -- no press again on a box that may be on the
+            # cup; the camera tells once the arm is back
+            self.say(f'{arm} arm: {grams:.0f} +- {err:.0f} g on the cup - a light box or '
+                     f'nothing; the camera will tell')
         else:
             verdict = grams >= min_g
             self.say(f'{arm} arm: ' + (f'the box is on the cup ({grams:.0f} +- {err:.0f} g)'
@@ -1522,6 +1816,24 @@ class TouchMixin:
         # is out -- exempt from the octomap till then (also on a later RETURN),
         # and not after: the way home and the held box are checked as usual
         close = lt.get('standoff', 1.0) <= NEAR + 1e-6
+        smooth = lt.pop('smooth', None)                  # (once: a later RETURN goes step by step)
+        if not lt['out'] and smooth is not None and not node.halt.is_set():
+            got = self._smooth_return(arm, lt, holding, smooth)
+            if got == 'home':
+                lt['out'] = True
+                exempt = getattr(self, '_exempt', None)
+                if exempt is not None:
+                    exempt.close()
+                self._return_rest(arm, lt, holding, arrived=True)
+                return self.last_touch is None
+            if got is None and smooth.get('lift'):
+                # nothing moved: the lift the one motion would have made, then step by step
+                lt['out_to'] = np.asarray(lt['out_to'], float) + self._lift_after_touch(
+                    arm, lt['quat'])
+            elif got == 'part':
+                lt['near_out'] = True                    # (never back toward the box from here)
+                if self._out_by(arm, lt) >= self._box_need(arm, holding) - 0.005:
+                    lt['out'] = True                     # the box is out of its spot already
         if not lt['out']:
             self.phase(f'{arm} back_out')
             self.say(f'{arm} arm: backing straight out')
@@ -1540,11 +1852,15 @@ class TouchMixin:
                         node.line_move(arm, lt['out_to'] - lt['way'] * max(
                             0.0, CORRECT_AT - lt['standoff']), lt['quat'],
                             f'{arm} clear of the box', speed=line_speed)
-            if holding:
+            if holding and _on(node.args, 'relook_after_lift', False):
                 # the camera map still has the box where it was: with it on the
                 # tool, every plan home started "in collision" and the arm stayed
                 # out (2026-10-29). Taken again now, the arm and the held box are
-                # masked out of it and the old spot is empty.
+                # masked out of it and the old spot is empty. Off by default since
+                # 2026-11-23: taken with the arm still at the stack, it put voxels on
+                # the arm and the box (+-3 cm LiDAR, an off-centre box) -- the way back
+                # now lets the arm's own bodies through the map instead (_escape_map),
+                # and the 2 s are saved
                 self.say(f'{arm} arm: box lifted - the camera map again, without the box in '
                          f'its old spot')
                 node.rebuild_octomap()
@@ -1554,6 +1870,224 @@ class TouchMixin:
             exempt.close()                           # (the close approach's: the tool counted again)
         self._return_rest(arm, lt, holding)
         return self.last_touch is None
+
+    # -- ONE motion back (2026-11-25) ------------------------------------------------------
+    #
+    # 2026-11-25 09:19:57-09:22:56: the press held the box, the straight line back out (at the
+    # lifted height) solved 93 %, the planned "retreat" took 47 s, and then the box on the cup
+    # (attached 125 x 125 x 54 mm -- the saved size, though the face seen was 72 x 53) stood
+    # in the camera map: every plan home was refused and the arm stayed out, the vacuum on.
+    # The user: "it needs to return the way it came and if it is holding an object it should
+    # move back enough such that the object doesnt hit anywhere / this needs to be a smooth 1
+    # motion operation". Now, after the last press: up off the box below, straight back along
+    # the tool (the way it came in) until the box is out of its spot -- further, while the box
+    # still stands in anything there -- then the way in backwards (checked with the box), or a
+    # plan from that clear point; all ONE trajectory, one accelerate / cruise / decelerate.
+
+    BOX_CLEAR_M = 0.03          # the box this far past its own depth out of its spot
+    PULL_MORE = (0.0, 0.04, 0.08, 0.12)   # further out while the box still stands in something
+    BRIDGE_MAX = 0.3            # rad: from the end of the line onto the way in, checked
+
+    def _smooth_on(self):
+        return _on(self.node.args, 'smooth_return', True) and not self.top_down
+
+    def _box_need(self, arm, holding):
+        """How far back from the contact the tool must be for the box on the cup to be out
+        of its spot: its depth along the tool + BOX_CLEAR_M; NEAR with no box held."""
+        held = self.node.held.get(arm) if holding else None
+        try:
+            return float(held['extents'][2]) + self.BOX_CLEAR_M
+        except (TypeError, KeyError, IndexError):
+            return NEAR
+
+    def _out_by(self, arm, lt):
+        """How far the tool is back from the contact along the way in, m (0 if unknown)."""
+        here = self.node.lookup(BASE_FRAME, f'openarm_{arm}_hand_tcp')
+        contact = lt.get('contact_tcp', lt.get('press_tcp'))
+        if here is None or contact is None:
+            return 0.0
+        return float((np.asarray(contact, float) - here[:3, 3]) @ np.asarray(lt['way'], float))
+
+    def _pull_line(self, arm, p0, lift, way, quat, need, ends=()):
+        """The straight line back from the press, in two pieces. 1: up by `lift`, then back
+        along the tool until the tool is `need` back (the box out of its spot) -- planned with
+        this arm's hand, tool, held box and whatever of it stands in the camera map let
+        through the map (the box's own spot, the face it pressed), the rest checked;
+        unchecked if that does not solve (it is the line it came in on); taken short of its
+        end if it gets `need` back. 2: on to the first of `ends` (points) that solves from
+        there, everything counted, the box too -- none if none does. (names, q (N, 7),
+        waypoints in the lift, waypoints in piece 1, how far back it got m) or None."""
+        node = self.node
+        names = arm_joints(arm)
+        p0 = np.asarray(p0, float)
+        target = p0 - way * need + lift
+        via = [(p0 + lift, quat)] if np.any(lift) else None
+        trap = node.octomap_trap(arm) if hasattr(node, 'octomap_trap') else None
+        links = trap[0] if trap and not trap[1] else []
+
+        def joints_of(traj):
+            points = list(traj.joint_trajectory.points) if traj is not None else []
+            if len(points) < 2:
+                return None
+            order = [list(traj.joint_trajectory.joint_names).index(n) for n in names]
+            return np.array([[p.positions[i] for i in order] for p in points], float)
+
+        q1 = pts = None
+        for check in (True, False):
+            exempt = (node.stuck_out(arm, links) if check and hasattr(node, 'stuck_out')
+                      else contextlib.nullcontext())
+            with exempt:
+                fraction, traj, _final = node.cartesian_plan(arm, target, quat, check=check,
+                                                             via=via)
+            q = joints_of(traj)
+            if q is None:
+                continue
+            pts = node.tool_points(arm, names, q)
+            if pts is None:
+                return None
+            if fraction < 0.98 and float((p0 - pts[-1]) @ way) < need - 0.002:
+                continue
+            if np.any(lift) and not np.any(pts[:, 2] - p0[2] >= 0.95 * float(lift[2])):
+                continue                                 # (the lift did not go)
+            q1 = q
+            break
+        if q1 is None:
+            return None
+        n_lift = 0
+        if np.any(lift):
+            n_lift = int(np.nonzero(pts[:, 2] - p0[2] >= 0.95 * float(lift[2]))[0][0]) + 1
+        q_line, end_pt = q1, pts[-1]
+        for end in ends:
+            end = np.asarray(end, float)
+            if float(np.linalg.norm(end - end_pt)) < 0.002:
+                break                                    # (there already)
+            fraction, traj, _final = node.cartesian_plan(arm, end, quat, start_joints=list(q1[-1]),
+                                                         check=True)
+            q2 = joints_of(traj)
+            if q2 is not None and fraction >= 0.98:
+                q_line = np.vstack([q1, q2[1:]])
+                end_pt = end
+                break
+        got = float((p0 - np.asarray(end_pt, float)) @ way)
+        return names, q_line, n_lift, len(q1), got
+
+    def _home_from(self, arm, lt, names, q_out, home, beyond):
+        """The way home from q_out (the end of the line out), the box on the cup counted:
+        the way it came in backwards when the line ends near its end (not `beyond` it) --
+        onto it by a short, checked joint move -- else a plan from q_out. (q (N, 7) from
+        q_out on, the trajectory its timing comes from, what it is) or (None, None, why)."""
+        node = self.node
+        traj = lt.get('trajectory')
+        jt = traj.joint_trajectory if traj is not None else None
+        why = None
+        if jt is not None and len(jt.points) >= 2 and not beyond and not lt.get('level'):
+            order = [list(jt.joint_names).index(n) for n in names]
+            q_in = np.array([[p.positions[i] for i in order] for p in jt.points], float)
+            gap = float(np.max(np.abs(q_in[-1] - np.asarray(q_out, float))))
+            if gap <= self.BRIDGE_MAX:
+                onto = node.segment_is_clear(arm, q_out, q_in[-1]) if gap > 0.002 else True
+                path = node.path_is_clear(arm, traj) if onto is True else None
+                if onto is True and path is True:
+                    return q_in[::-1], traj, 'the way it came'
+                why = ('the way it came is not clear with the box on the cup' if False in (onto, path)
+                       else 'the way it came cannot be checked')
+            else:
+                why = f'the line ends {gap:.2f} rad off the way it came'
+        code, plan = node.plan_joints(arm, home, self.node.args.velocity, start=list(q_out))
+        pts = list(plan.joint_trajectory.points) if plan is not None else []
+        if len(pts) >= 2:
+            order = [list(plan.joint_trajectory.joint_names).index(n) for n in names]
+            q_p = np.array([[p.positions[i] for i in order] for p in pts], float)
+            q_p[0] = np.asarray(q_out, float)            # (the planner's start: where the line ends)
+            return q_p, plan, ('planned from there' + (f' ({why})' if why else ''))
+        return None, None, (why + '; ' if why else '') + f'no plan home from there (MoveIt {code})'
+
+    def _smooth_return(self, arm, lt, holding, smooth):
+        """ONE motion from the press back to where the pick started (see above). 'home' once
+        there; 'part' if it moved but did not get there (stopped, a failed run); None if
+        nothing moved (no such motion could be made: the caller goes step by step)."""
+        node, args = self.node, self.node.args
+        here = node.lookup(BASE_FRAME, f'openarm_{arm}_hand_tcp')
+        if here is None or node.arm_positions(arm) is None:
+            return None
+        way = np.asarray(lt['way'], float)
+        quat = lt['quat']
+        p0 = here[:3, 3].copy()
+        lt['press_tcp'] = p0.copy()                      # (how far out it got, if it stops)
+        dz = float(_opt(args, 'lift_after_touch', 0.02)) if smooth.get('lift') else 0.0
+        lift = np.array([0.0, 0.0, max(dz, 0.0)])
+        base = max(float((p0 - np.asarray(lt['out_to'], float)) @ way), 0.0)  # to the approach
+        need = self._box_need(arm, holding)
+        home = self.return_target(arm, lt)
+        if home is None:
+            return None
+        self.phase(f'{arm} return')
+        why = None
+        out_to = np.asarray(lt['out_to'], float)
+        for more in self.PULL_MORE:
+            dist = max(base, need) + more
+
+            def ends(lift):
+                # (first) back down onto the way it came in -- the approach point, the box
+                # clear of its spot by then; else straight on at the lifted height. Further
+                # out (more): straight on
+                level = p0 - way * dist + lift
+                return ([out_to, level] if more == 0.0 and base >= need + 0.005 and np.any(lift)
+                        else [out_to] if more == 0.0 and base >= need + 0.005 else [level])
+            line = self._pull_line(arm, p0, lift, way, quat, need, ends(lift))
+            if line is None and np.any(lift):
+                lift = np.zeros(3)                       # (no line up and out: straight out)
+                line = self._pull_line(arm, p0, lift, way, quat, need, ends(lift))
+            if line is None:
+                why = f'no straight line {cm(need)} cm back along the tool'
+                break
+            names, q_line, n_lift, _n_out, got = line
+            hits = node.state_contacts(arm, q_line[-1])
+            if hits is None:
+                why = 'MoveIt cannot check where the line out ends'
+                break
+            if hits:
+                what = ', '.join(sorted({f'{a} / {b}' for a, b, *_ in hits})[:3])
+                why = f'{cm(got)} cm out it still touches {what}'
+                if got + 0.005 < dist:
+                    break                                # (the line goes no further)
+                continue                                 # further out
+            q_rest, ref, how = self._home_from(arm, lt, names, q_line[-1], home,
+                                               beyond=got > base + 0.01)
+            if q_rest is None:
+                why = how
+                break
+            q_all = np.vstack([q_line, q_rest[1:]])
+            line_speed = float(_opt(args, 'held_line_speed', 0.03))
+            boost = float(_opt(args, 'line_boost', 2.0))
+            v_out = min(line_speed * boost, float(_opt(args, 'line_speed_max', 0.16)))
+            a_out = float(_opt(args, 'held_line_accel', 0.12))
+            zones = ([(n_lift, 0.01 * boost, a_out)] if n_lift else []) + \
+                [(len(q_line), v_out, a_out)]
+            limits = node.ref_limits(ref.joint_trajectory,
+                                     float(_opt(args, 'held_joint_speed', 0.7)),
+                                     float(_opt(args, 'held_joint_accel', 0.16)))
+            if limits is None:                           # (no timing to go by: gently)
+                limits = (np.full(len(names), 0.5), np.full(len(names), 0.4))
+            jt = node.path_trajectory(arm, names, q_all, zones, limits)
+            if jt is None:
+                why = 'its timing could not be made'
+                break
+            seconds = jt.points[-1].time_from_start.sec + jt.points[-1].time_from_start.nanosec * 1e-9
+            self.say(f'{arm} arm: back in one motion ({seconds:.1f} s) - '
+                     + (f'up {1000 * lift[2]:.0f} mm, ' if np.any(lift) else '')
+                     + f'{cm(got)} cm straight out'
+                     + (f' (the box clear of its spot: {cm(need)} cm)' if holding else '')
+                     + f', then {how}')
+            self.on_returning(arm, lt, holding)
+            ok, stopped = node.run_joint_trajectory(jt, f'{arm} return (one motion)')
+            if ok and not stopped:
+                return 'home'
+            self.say(f'{arm} arm: the one motion back did not complete - on from where it is',
+                     True)
+            return 'part'
+        self.say(f'{arm} arm: no one-motion way back ({why}) - step by step', True)
+        return None
 
     def _back_out(self, arm, lt, holding):
         node = self.node
@@ -1584,17 +2118,10 @@ class TouchMixin:
                     self.say(f'{arm} arm: could not take the box further out along the '
                              f'tool; the planners may see it in its old spot', True)
 
-    def _return_rest(self, arm, lt, holding):
-        """From out at the approach: back to pre_pick, the drop, pre_pick. A FRONT
-        pick goes back the way it came (the tool as it is at pre_pick). A TOP pick
-        with the box maybe on the cup goes to pre_pick_top instead -- near
-        pre_pick, the tool still pointing down -- and on to the drop from there
-        (2026-11-04: turning the tool level with the box on it swung it about);
-        without one, the tool is turned level and the way back retraced. Clears
-        self.last_touch once back."""
-        node, args = self.node, self.node.args
-        _line_speed, velocity = self._carry(lt, holding)
-        slow = velocity or 1.0                       # the retrace: as much slower
+    def _go_home(self, arm, lt, holding, velocity, slow):
+        """_return_rest's way back, step by step: from out at the approach to the start
+        posture (retraced, planned, out of the map). (back, home)."""
+        node = self.node
         self.on_returning(arm, lt, holding)
         lvl = lt.get('level')
         # plans and the straight lines up there start from where it is: still first.
@@ -1633,33 +2160,45 @@ class TouchMixin:
         if not back:
             self.phase(f'{arm} return')
         clear = node.path_is_clear(arm, lt['trajectory']) if holding and not back else True
+        tried = False
         if back:
             pass
         elif clear:
             self.say(f'{arm} arm: returning the way it came')
             back = node.retrace(arm, lt['trajectory'], f'{arm} return', scale=slow)
-            if not back and not node.halt.is_set():
-                # (retrace leads in onto its path only within --lead-in-max, checked:
-                # further off, or not clear -- planned from here, 2026-11-17 review)
-                self.say(f'{arm} arm: not near enough the way it came - planning a way back')
-        else:
-            self.say(f'{arm} arm: the way in is too tight with the box - planning a way back')
-            back = False
+            tried = True
+        # standing in the map (voxels on the arm or the box it holds: "starts in
+        # collision"): straight back the way it came, those let through -- before any
+        # planning, which MoveIt refuses from there (2026-11-23 10:25:04-14: 10 s of it)
+        if not back and not node.halt.is_set():
+            back = self._escape_map(arm, lt, slow, velocity, self.return_target(arm, lt))
+        if not back and not node.halt.is_set():
+            # (retrace leads in onto its path only within --lead-in-max, checked:
+            # further off, or not clear -- planned from here, 2026-11-17 review)
+            self.say(f'{arm} arm: ' + ('not near enough the way it came' if tried else
+                                       'the way in is too tight with the box')
+                     + ' - planning a way back')
         home = self.return_target(arm, lt)           # (nominal pre_pick when near it, 2026-11-17)
         if not back:
             node.settle(arm, lt['start'], timeout=1.0)
             back = node.move_joints(arm, home, f'{arm} return', velocity=velocity,
                                     via_home=False)
         if not back and holding:
-            # never left out with a box: the way it came in, backwards (the arm's
-            # path is known clear; the box rises away from where it was)
-            self.say(f'{arm} arm: no planned way home with the box - retracing the way in',
-                     True)
-            with node.held_leaving(arm):
-                back = node.retrace(arm, lt['trajectory'], f'{arm} return (retrace)',
-                                    scale=slow) or \
-                    node.move_joints(arm, home, f'{arm} return', velocity=velocity,
-                                     via_home=False)
+            # never left out with a box: the way it came in, backwards -- checked WITH
+            # the box. (Until 2026-11-24 with the box let through the map: the arm's path
+            # is known clear, but the box on the cup sweeps more than the arm did -- it
+            # hangs below the tool -- and a box on the cup hit the table, the user.)
+            self.say(f'{arm} arm: no planned way home with the box - retracing the way in '
+                     f'(the box kept clear of the map)', True)
+            back = node.retrace(arm, lt['trajectory'], f'{arm} return (retrace)',
+                                scale=slow) or \
+                node.move_joints(arm, home, f'{arm} return', velocity=velocity,
+                                 via_home=False)
+        # Standing in the map itself (voxels on the arm or the box it holds -- every plan
+        # home "starts in collision"): back the way it came with those let through
+        # (2026-11-23: refused 3 x 2 tries and every RETURN, the arm out at the top row)
+        if not back and not node.halt.is_set():
+            back = self._escape_map(arm, lt, slow, velocity, home)
         # Still no way home: again by itself -- via the home posture, then with a held
         # box let through the map -- not left waiting for RETURN (2026-11-20, the user:
         # "i dont want it to be stuck or remain paused unable to return back home")
@@ -1671,10 +2210,27 @@ class TouchMixin:
             time.sleep(1.0)
             back = node.move_joints(arm, home, f'{arm} return (again)', velocity=velocity,
                                     via_home=True)
-            if not back and (holding or arm in node.held) and not node.halt.is_set():
-                with node.held_leaving(arm):
-                    back = node.move_joints(arm, home, f'{arm} return (again, box let through)',
-                                            velocity=velocity, via_home=True)
+            # (no second try "with the box let through the map" any more, 2026-11-24: the
+            # box on the cup hit the table. The box's own spot is cut out of the map now
+            # -- robot/octomap_gater.py exclude_box -- so it does not stand in it.)
+        return back, home
+
+    def _return_rest(self, arm, lt, holding, arrived=False):
+        """From out at the approach: back to pre_pick, the drop, pre_pick. A FRONT
+        pick goes back the way it came (the tool as it is at pre_pick). A TOP pick
+        with the box maybe on the cup goes to pre_pick_top instead -- near
+        pre_pick, the tool still pointing down -- and on to the drop from there
+        (2026-11-04: turning the tool level with the box on it swung it about);
+        without one, the tool is turned level and the way back retraced. Clears
+        self.last_touch once back."""
+        node, args = self.node, self.node.args
+        _line_speed, velocity = self._carry(lt, holding)
+        slow = velocity or 1.0                       # the retrace: as much slower
+        if arrived:
+            # (the one motion back is there already, 2026-11-25)
+            back, home = True, self.return_target(arm, lt)
+        else:
+            back, home = self._go_home(arm, lt, holding, velocity, slow)
         # ... then straight on to the drop pose, hold, and back to pre_pick.
         drop = self.pose(arm, 'drop_state') if args.drop_hold >= 0 else None
         # Did the box go with the cup? The camera on its spot, the arm back out of the
@@ -1687,6 +2243,8 @@ class TouchMixin:
             self.say(f'{arm} arm: the camera - {text}')
             if self.last_contact is not None:
                 self.last_contact['spot_left'] = seen
+        if self.last_contact is not None:
+            self.last_contact.setdefault('spot_left', seen)   # (None: no look -- said at once)
         weighed = (self.last_contact or {}).get('held')
         if seen is True and weighed is False:
             self.say(f'{arm} arm: the box left its spot though the cup weighed nothing - it is '
@@ -1788,6 +2346,7 @@ class TouchMixin:
                  f'try again', True)
 
     HOME_RETRIES = 2            # more tries home by itself before it waits for RETURN
+    LIGHT_G = 12.0              # g: from here to --held-min-g "a light box or nothing"
     SPOT_GONE_M = 0.03          # the spot this much farther (or no reading): the box left it
     SPOT_SAME_M = 0.015         # ... within this: still there
     SPOT_SHARE = 0.6            # of the spot's pixels, to say either
@@ -1807,6 +2366,7 @@ class TouchMixin:
             depth, _last = node.averaged_depth(3)
             if depth is None:
                 return None
+            self._spot_depth = (depth, time.monotonic())     # (the tip check's background too)
             p = np.asarray(point, float).reshape(3)
             z = float((np.linalg.inv(t_wo) @ np.r_[p, 1.0])[2])
             if z <= 0.15:
@@ -1821,7 +2381,13 @@ class TouchMixin:
                 (np.abs(depth - z) <= 0.03)
             if int(mask.sum()) < self.SPOT_MIN_PX:
                 return None
-            return {'mask': mask, 'depth': depth, 'n': int(mask.sum())}
+            # how deep the box is along the tool: what is behind it shows that much farther
+            size = getattr(node, 'object_size', None) or getattr(node, 'pick_size', None)
+            try:
+                deep = float(size['hwd'][2]) if size else None
+            except (KeyError, IndexError, TypeError, ValueError):
+                deep = None
+            return {'mask': mask, 'depth': depth, 'n': int(mask.sum()), 'box_depth': deep}
         except Exception:                            # noqa: BLE001 - no camera check, as before
             return None
 
@@ -1838,8 +2404,15 @@ class TouchMixin:
             return None, 'no depth frames to check the box\'s spot'
         m = ref['mask']
         d0, d1 = ref['depth'][m], depth[m]
-        gone = float(np.mean((d1 <= 0.15) | (d1 - d0 > self.SPOT_GONE_M)))
-        same = float(np.mean((d1 > 0.15) & (np.abs(d1 - d0) <= self.SPOT_SAME_M)))
+        # a thin box leaves only its depth behind it (2026-11-23: a 20 mm box, "cannot tell",
+        # 0 % emptied / 11 % unchanged with 3 cm / 1.5 cm): the thresholds scale with it
+        deep = ref.get('box_depth')
+        gone_m, same_m = self.SPOT_GONE_M, self.SPOT_SAME_M
+        if deep:
+            gone_m = min(max(0.6 * deep, 0.008), self.SPOT_GONE_M)
+            same_m = min(max(0.4 * deep, 0.005), self.SPOT_SAME_M)
+        gone = float(np.mean((d1 <= 0.15) | (d1 - d0 > gone_m)))
+        same = float(np.mean((d1 > 0.15) & (np.abs(d1 - d0) <= same_m)))
         front = float(np.mean((d1 > 0.15) & (d0 - d1 > self.SPOT_GONE_M)))
         text = (f'{100 * gone:.0f} % of the box\'s spot emptied, {100 * same:.0f} % unchanged'
                 + (f', {100 * front:.0f} % hidden by something in front' if front >= 0.1 else ''))
@@ -1848,6 +2421,111 @@ class TouchMixin:
         if gone >= self.SPOT_SHARE:
             return True, f'the box left its spot ({text})'
         return None, f'cannot tell ({text})'
+
+    def _lift_after_touch(self, arm, quat):
+        """Straight up by --lift-after-touch with the box on the cup, before it is pulled
+        out: off the box it stands on, so that one (and what is on it) is not dragged
+        along. The hand, tool and box are at the face, in its voxels: let through the
+        map for this move only. The back-out then runs at that height. Returns the lift
+        (world vector, m) -- zeros if off or it did not go."""
+        node, args = self.node, self.node.args
+        dz = float(_opt(args, 'lift_after_touch', 0.02))
+        here = node.lookup(BASE_FRAME, f'openarm_{arm}_hand_tcp')
+        if dz <= 0.0 or here is None or node.halt.is_set():
+            return np.zeros(3)
+        lift = np.array([0.0, 0.0, dz])
+        trap = node.octomap_trap(arm) if hasattr(node, 'octomap_trap') else None
+        links = trap[0] if trap and not trap[1] else []
+        exempt = node.stuck_out(arm, links) if hasattr(node, 'stuck_out') else contextlib.nullcontext()
+        self.phase(f'{arm} lift')
+        with exempt:
+            went = node.line_move(arm, here[:3, 3] + lift, quat, f'{arm} lift', speed=0.01)
+        if went is None:
+            self.say(f'{arm} arm: could not lift the box {1000 * dz:.0f} mm (no straight line up '
+                     f'from here) - backing out as it is')
+            return np.zeros(3)
+        node.settle(arm, went, timeout=0.6)          # up for real before anything pulls it out
+        self.say(f'{arm} arm: lifted the box {1000 * dz:.0f} mm off what it stood on')
+        if self.last_touch is not None and 'out_short' in self.last_touch:
+            self.last_touch['out_short'] = self.last_touch['out_short'] + lift
+        return lift
+
+    def _escape_map(self, arm, lt, slow, velocity, home):
+        """The arm stands in the camera map -- only this arm's own bodies against
+        <octomap>, nothing else: the way in backwards, then a planned way home, with
+        exactly those (and the hand, fingers, tool, held box) let through the map.
+        The way in is space the arm has just come through. True once home."""
+        node = self.node
+        trap = node.octomap_trap(arm) if hasattr(node, 'octomap_trap') else None
+        if not trap:
+            return False
+        links, others = trap
+        if not links or others:
+            if others:
+                self.say(f'{arm} arm: no way home - it touches '
+                         + ', '.join(sorted({f'{a} / {b}' for a, b in others})[:3]), True)
+            return False
+        # the box on the cup is never let through the map on the way home (2026-11-24: a
+        # box on the cup hit the table, the user) -- only on the straight line out of its
+        # own spot (held_leaving), which is cut out of the map besides
+        holding = arm in node.held
+        if holding and held_id(arm) in links:
+            # never left out with the box (2026-11-25: 3 minutes out, the vacuum on): further
+            # out along the way it came in until the box stands clear, then home from there
+            if self._pull_clear(arm, lt):
+                back = node.move_joints(arm, home, f'{arm} return (the box clear)',
+                                        velocity=velocity, via_home=True)
+                if back:
+                    self.say(f'{arm} arm: out with the box clear - home')
+                return back
+            self.say(f'{arm} arm: the box on the cup stands in the camera map, and further out '
+                     f'along the tool it still does - it is not let through it on the way home; '
+                     f'RETURN once the way is clear, or take the box off the cup', True)
+            return False
+        short = ', '.join(n.replace(f'openarm_{arm}_', '') for n in links)
+        self.say(f'{arm} arm: it stands in the camera map ({short} in its voxels - the map\'s '
+                 f'copy of the arm) - back the way it came, those let through'
+                 + (' (the box on the cup kept clear)' if holding else ''), True)
+        with node.stuck_out(arm, links, held=not holding):
+            back = node.retrace(arm, lt['trajectory'], f'{arm} return (the way in, map let '
+                                f'through)', scale=slow)
+            if not back and not node.halt.is_set():
+                back = node.move_joints(arm, home, f'{arm} return (map let through)',
+                                        velocity=velocity, via_home=False)
+        if back:
+            self.say(f'{arm} arm: out of it - home')
+        return back
+
+    def _pull_clear(self, arm, lt):
+        """The box on the cup stands in the map out here: straight further out along the
+        tool (the way it came in, backwards) by the first of PULL_MORE[1:] that ends with
+        the box -- and the arm -- clear of everything, the box let through the map on the
+        line only (it starts in it). True once out there."""
+        node = self.node
+        if lt.get('way') is None or lt.get('quat') is None or not all(
+                hasattr(node, f) for f in ('lookup', 'cartesian_plan', 'state_contacts')):
+            return False
+        here = node.lookup(BASE_FRAME, f'openarm_{arm}_hand_tcp')
+        if here is None:
+            return False
+        way = np.asarray(lt['way'], float)
+        trap = node.octomap_trap(arm) if hasattr(node, 'octomap_trap') else None
+        links = trap[0] if trap and not trap[1] else []
+        for more in self.PULL_MORE[1:]:
+            target = here[:3, 3] - way * more
+            with node.stuck_out(arm, links):
+                fraction, traj, final = node.cartesian_plan(arm, target, lt['quat'], check=True)
+            if traj is None or fraction < 0.98 or final is None:
+                break                                    # (no further along the tool)
+            if node.state_contacts(arm, final) != []:
+                continue                                 # still in something there: further
+            self.say(f'{arm} arm: the box on the cup stands in the camera map - {cm(more)} cm '
+                     f'further out along the tool, where it is clear')
+            wanted = node.profile_line(arm, traj, more, float(_opt(node.args, 'held_line_speed',
+                                                                   0.03)))
+            ok, stopped = node.execute(traj, f'{arm} box clear (further out)', timeout=wanted + 20.0)
+            return bool(ok and not stopped)
+        return False
 
     def _drop_blocked(self, arm=None, drop=None):
         """Why the drop pose would collide, or None: x (cm) within --no-drop-x (the box
@@ -2134,6 +2812,28 @@ class TouchMixin:
                  + (f'; taught correction from {taught} touches' if taught else '')
                  + ('; AT THE EDGE OF REACH - a correction may not fit' if plan['edge']
                     else ''))
+        # The real spot the tip must reach (what the camera checks against): the point,
+        # moved by --top-x-offset TOP DOWN. `aim` is where the ENCODERS are sent -- the
+        # learned corrections in it are for them, not for the camera's view of the tip.
+        target = np.asarray(point, float) + np.array([dx, 0.0, 0.0])
+        cam_skip = self._cam_skip(arm, point)
+        pred = (getattr(self, 'cam_pred', None) or {}).get(arm)
+        if pred and pred['used']:
+            self.say(f'{arm} arm: camera-learned correction here {tip_learn.describe(pred)}'
+                     + ('; learned - not looking this time' if cam_skip else
+                        ('; learned - looking again (re-check)' if pred['learned'] else
+                         ('; they disagree - play that differs pick to pick? looking every time'
+                          if pred['spread'] is not None and pred['near'] >= tip_learn.LEARN_MIN
+                          else '; still learning - looking'))))
+        elif self._learn_on():
+            self.say(f'{arm} arm: nothing learned near here yet - the camera looks')
+        elif str(getattr(args, 'tip_learn', 'off')) != 'off' and not self.top_down:
+            side = self._view_side_on_deg()
+            if side is not None:
+                self.say(f'{arm} arm: the camera sees the tool nearly end-on here ({side:.0f} deg off '
+                         f'its axis, under --tip-vision-min-angle '
+                         f'{float(getattr(args, "tip_vision_min_angle", 30.0)):.0f}) - no camera tip '
+                         f'check; the arm model aims')
 
         if standoff <= NEAR + 1e-6:
             # starting nearer than NEAR: near the box from the start -- the tool
@@ -2145,6 +2845,11 @@ class TouchMixin:
         # the box's spot as the camera sees it, the arm still away (2026-11-20): asked
         # again once the arm is back -- whether the box went with the cup
         spot = self._spot_ref(point) if _on(args, 'spot_check', True) else None
+        # the camera's tip check compares with a picture of this view without the arm:
+        # taken now, the arm still away (PICK ALL's one look is stale where boxes went)
+        self.tip_bg = None
+        if not cam_skip and (self._learn_on() or str(getattr(args, 'tip_vision', 'off')) != 'off'):
+            self._fresh_tip_bg(arm, point)
         # From here on the arm is out: touch() brings it back whatever happens.
         self.touch_moved = True
         self.last_touch = {'arm': arm, 'trajectory': plan['trajectory'], 'start': start,
@@ -2177,6 +2882,9 @@ class TouchMixin:
             self.say(f'{arm} arm: the approach did not complete', True)
             return
         lvl = plan.get('level')
+        # the joints the arm was last sent to at the approach: what its settle, the
+        # corrections and the bad-arrival check compare with
+        above_q = plan['above']
         if lvl is not None:
             # TOP DOWN: arrived level, high above the box; turn the wrist down
             # here, clear of everything, then on as usual
@@ -2184,8 +2892,9 @@ class TouchMixin:
             self.phase(f'{arm} turn_down')
             self.say(f'{arm} arm: above the box; turning the tool down')
             self.last_touch['turned'] = True
-            if node.line_move(arm, approach, quat, f'{arm} turn down', speed=0.02,
-                              via=lvl['via'], length=0.05) is None:
+            turned = node.line_move(arm, approach, quat, f'{arm} turn down', speed=0.02,
+                                    via=lvl['via'], length=0.05)
+            if turned is None:
                 # The checked turn starts from where the arm was planned to
                 # be; it arrived a little off and the path did not solve
                 # (2026-10-14). Up here a planned joint move does it as well.
@@ -2194,6 +2903,18 @@ class TouchMixin:
                     self.say(f'{arm} arm: could not turn the tool down here - coming back',
                              True)
                     return
+                turned = plan['above']
+            # (2026-11-26) where the turn ENDED is what the arm was sent to: compared with
+            # the reach check's joints instead, a turn into another posture read "3020 mrad
+            # off its command" with the tip 4.5 mm from the target, and the try was given up
+            off = _posture_off(turned, plan['above'])
+            if off > TURN_SAME and off != float('inf'):
+                self.say(f'{arm} arm: the tool turned down into another arm posture than the '
+                         f'one checked ({1000 * off:.0f} mrad off it) - going on from where it '
+                         f'is; every move from here is checked as it goes', True)
+            if off != float('inf'):
+                above_q = [float(v) for v in turned]
+                self.last_touch['above'] = above_q
         offset = np.zeros(3)
         self.phase(f'{arm} correct')
         off_at_approach = None
@@ -2208,14 +2929,14 @@ class TouchMixin:
             # approach read 29 mm off (15-21), the corrections started from a wrong
             # reading -- and that run picked nothing. Kept (--correct-mode cartesian,
             # and TOP DOWN).
-            node.settle(arm, plan['above'], timeout=args.settle_time)
+            node.settle(arm, above_q, timeout=args.settle_time)
             # TOP DOWN: the arm sags much more reaching down (36-42 mm off at
             # the approach, 2026-10-09): two corrections, and larger ones.
             measured = standoff > correct_d + 0.005
             if measured:
                 # (from just above, TOP DOWN, the corrections below are these)
                 offset, off_at_approach = self.correct_to(
-                    arm, approach, axis, quat, 'the approach', plan['above'], offset,
+                    arm, approach, axis, quat, 'the approach', above_q, offset,
                     corrections=max(args.corrections, 2) if self.top_down else None,
                     too_far=too_far, along=way)
             arrival = {'residual': off_at_approach, 'measured': measured,
@@ -2224,7 +2945,7 @@ class TouchMixin:
             # settle / hybrid (2026-11-17): ONE settle onto the command (at most
             # --approach-settle s), measured; no command offset for the encoders' error
             # (it is the servo's, and the integral takes it out by itself)
-            arrival = self._arrive(arm, plan['above'], 'the approach', way,
+            arrival = self._arrive(arm, above_q, 'the approach', way,
                                    float(_opt(args, 'approach_settle', 2.5)), approach, quat)
             off_at_approach = arrival['residual']
         # Never on in from a bad arrival (2026-11-16 17:39: "164 mm off - too far for a
@@ -2237,13 +2958,15 @@ class TouchMixin:
         # The camera's check (any approach): where it sees the tip against the
         # line in, moved onto it. Without a view of the tip, TOP DOWN reads the
         # gripper pieces if it has them; else the arm model, as before.
+        # (--tip-learn: not where the camera's corrections near here agree -- they are
+        # in the aim already -- except every --tip-learn-recheck-th pick there)
         seen_fix = None
-        cam = self._tip_vision_fix(arm, aim - way * standoff, way, approach + offset, quat,
-                                   'the approach')
+        cam = None if cam_skip else self._tip_vision_fix(
+            arm, target - way * standoff, way, approach + offset, quat, 'the approach')
         if cam is not None:
             seen_fix = (cam, offset)
-        elif self.top_down:
-            seen_fix = self._top_vision_fix(arm, aim, way, standoff, approach, quat, offset)
+        elif self.top_down and not cam_skip:
+            seen_fix = self._top_vision_fix(arm, target, way, standoff, approach, quat, offset)
         if seen_fix:
             # the camera saw where the tip really is: shift what follows by it
             shift, offset = seen_fix
@@ -2348,8 +3071,8 @@ class TouchMixin:
             self.last_touch['out_short'] = stop + offset
             # the camera once more, right before the straight line in: what it
             # sees replaces the joints' idea of how far off the tip still is
-            cam = self._tip_vision_fix(arm, aim - way * correct_d, way, stop + offset, quat,
-                                       f'{cm(correct_d)} cm short')
+            cam = None if cam_skip else self._tip_vision_fix(
+                arm, target - way * correct_d, way, stop + offset, quat, f'{cm(correct_d)} cm short')
             if cam is not None:
                 offset = offset + cam
                 self.last_touch['out_short'] = stop + offset
@@ -2431,9 +3154,11 @@ class TouchMixin:
                 self.last_touch['out_short'] = short + offset
                 stored_in = stored_in and float(np.linalg.norm(offset)) < 0.0005
         presses, deeper = 0, 0.0
+        lifted = np.zeros(3)                             # the lift after the touch (world, m)
         short_by = None                                  # the last press: how far short it stopped
         while near is not None:
             at_surface = False                           # this press reached the measured surface
+            smooth = False                               # the last press: one motion back (2026-11-25)
             # The last NEAR, on the same line: only now may this arm's fingers
             # touch the octomap -- slowly, stopping when it feels the surface,
             # so the depth comes from the object itself. First the torques held
@@ -2487,6 +3212,10 @@ class TouchMixin:
                                      f'measured surface', True)
                     elif short_by is not None and short_by > ENDED_SHORT_M:
                         how = f'no contact felt - the line ended {1000 * short_by:.0f} mm above the surface'
+                    if touched and at_surface and tcp_now is not None:
+                        pushed = self._seal_push(arm, tcp_now, way, quat)
+                        if pushed:
+                            how += f'; pushed {1000 * pushed:.0f} mm more to seal'
                     self.phase(f'{arm} holding')
                     self.say(f'{arm} arm: touching ({how}); holding {args.hold:.1f} s')
                     # the box is on the tool now: its size goes into the planners,
@@ -2497,7 +3226,18 @@ class TouchMixin:
                     size = node.object_size
                     if size is None and str(_opt(args, 'held_size', 'model')).lower() != 'off':
                         size = getattr(node, 'pick_size', None)
-                    if touched and 'STOPPED' not in how and size is not None:
+                    # (2026-11-25) the face seen is no face of the given size: the box seen
+                    picked = getattr(node, 'pick_size', None)
+                    if picked and picked.get('wins'):
+                        size = picked
+                    # Whenever the press reached the box -- felt or not: 2026-11-24 19:22 and
+                    # 19:29 the press felt nothing, the vacuum had the box all the same, and the
+                    # planners carried an empty cup home and to the drop -- the box hit the
+                    # table (the user). Not when it stopped short or the line ended above the
+                    # surface (then the cup is not at the box). The camera's spot check lets
+                    # it go again when the box stayed (_return_rest).
+                    reached = 'STOPPED' not in how and 'line ended' not in how
+                    if reached and size is not None:
                         here = node.lookup(BASE_FRAME, f'openarm_{arm}_hand_tcp')
                         # the box matched to the measured face: turned as it was seen
                         # (2026-10-28); else laid out by the tool's direction
@@ -2545,20 +3285,42 @@ class TouchMixin:
                                          scene)
                     else:
                         time.sleep(max(0.0, args.hold + 0.5 * presses - (time.monotonic() - held)))
-                self.phase(f'{arm} off_surface')
-                # back off the surface the way it came, fingers still allowed --
-                # REWEIGH past NEAR, then onto it again: arriving the way it
-                # did on the way in, the joints' friction is the same, and
-                # the torques compare (the box's weight)
+                        # up off the box below before anything pulls it out (2026-11-23, the
+                        # user: "lift the object up by a small distance and then return back,
+                        # to avoid other stacked objects from falling off")
+                        # (on every press that got to the face: also "no contact felt" -- the
+                        # line ran its length past the face, the box taken all the same, 11:56:51
+                        # on 2026-11-23 -- not one that stopped short or ended above it)
+                        reached = 'STOPPED' not in how and 'line ended' not in how
+                        # The press got to the box: no press again -- the way back is ONE
+                        # motion from here, the lift in it (2026-11-25, the user: "it needs to
+                        # return the way it came and if it is holding an object it should move
+                        # back enough such that the object doesnt hit anywhere / this needs to
+                        # be a smooth 1 motion operation"): return_to_start -> _smooth_return.
+                        # No stop at NEAR to weigh: the weighing decides nothing alone any more
+                        # (the camera tells at pre_pick, 2026-11-24)
+                        if reached and self._smooth_on():
+                            smooth = True
+                        elif reached and not self.top_down:
+                            lifted = self._lift_after_touch(arm, quat)
                 weigh_at = None
-                # (gently: the box may be on the cup, the others right beside it)
-                if node.line_move(arm, short - way * REWEIGH + offset, quat,
-                                  f'{arm} off the surface',
-                                  speed=self._carry(self.last_touch, False)[0]) is not None:
-                    self.last_touch['near_out'] = True
-                    if node.line_move(arm, short + offset, quat, f'{arm} to weigh',
-                                      speed=0.03) is not None:
+                if not smooth:
+                    self.phase(f'{arm} off_surface')
+                    # back off the surface the way it came, fingers still allowed, straight
+                    # to NEAR and weighed there (2026-11-24, the user: "why did it go up first
+                    # then back down, it doesnt need extra unnecessary motion" -- it went
+                    # REWEIGH past NEAR and back down onto it, so the joints' friction matched
+                    # the reading on the way in; the weighing no longer decides anything alone)
+                    # (gently: the box may be on the cup, the others right beside it)
+                    if node.line_move(arm, short + offset + lifted, quat,
+                                      f'{arm} off the surface',
+                                      speed=self._carry(self.last_touch, False)[0]) is not None:
+                        self.last_touch['near_out'] = True
                         weigh_at = True
+            if smooth:
+                # (the lift not done yet: _smooth_return lifts, in the same motion)
+                self.last_touch['smooth'] = {'lift': not self.top_down}
+                break
             # Did the box come along? Its weight in the shoulder and elbow,
             # held still at NEAR before and after (2026-10-28). Nothing on the
             # cup: press again from here, deeper and longer, before giving up.
@@ -2577,8 +3339,16 @@ class TouchMixin:
             stopped_short = stopped_short or ended_short
             if stopped_short and self.last_contact is not None:
                 self.last_contact['held'] = None         # not believed: the camera tells
-            if not stopped_short and (on_cup is None or on_cup is True):
-                break                                    # held, or can't tell: on
+            # Pressed again ONLY when the press did not get to the box (stopped short, or the
+            # line ended above it). Never because the weighing read nothing (2026-11-24, the
+            # user: "randomly it keeps trigger no box picked with weight but in reality it was
+            # there in the arm so make sure to not keep repeating the pick again and again
+            # over there based on weight"): the camera tells at pre_pick whether it came along.
+            if not stopped_short:
+                if on_cup is False:
+                    self.say(f'{arm} arm: the weighing reads nothing on the cup - not pressing '
+                             f'again on that; the camera tells at pre_pick')
+                break
             # Not again where it would push the boxes around: the cup beside the
             # face (16-21 mm off a 30 mm face, deeper each time, knocked a stack
             # over, 2026-10-29), or something pushing up on it (-224 g there)
@@ -2613,10 +3383,15 @@ class TouchMixin:
             if arm in node.held:
                 node.detach_held(arm)
                 self.last_touch['held'] = False
+            if np.any(lifted):
+                # (pressed again from where it pressed: down by the lift first)
+                node.line_move(arm, short + offset, quat, f'{arm} down again', speed=0.02)
+                self.last_touch['out_short'] = self.last_touch['out_short'] - lifted
+                lifted = np.zeros(3)
         if ends is None and presses == 0:
             self.say(f'{arm} arm: could not touch -- '
                      f'{why_not or "the slow line onto the box did not solve (edge of reach?)"}',
                      True)
-        self.last_touch['out_to'] = approach + offset
+        self.last_touch['out_to'] = approach + offset + lifted   # (out at the lifted height)
         if self.return_to_start() and ends is not None:
             self.say(f'{arm} arm: done in {time.monotonic() - t0:.1f} s. {self.next_hint}')

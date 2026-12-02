@@ -88,9 +88,9 @@
   />
   <xacro:include filename="$(find realsense2_description)/urdf/_d455.urdf.xacro" />
   <xacro:sensor_d455 parent="world" name="camera">
-    <!-- V11: set by hand 2026-11-18T16:20 with robot/sensor_align.py (live, the clouds
-         against the arm; 41.3 mm / 3.50 deg from the one before). History in cam_org.txt. -->
-    <origin xyz="0.01587 0.02000 0.56557" rpy="0.01815 0.04926 -0.01908"/>
+    <!-- V16: set by hand 2026-11-24T15:30 with robot/sensor_align.py (live, the clouds
+         against the arm; 12.0 mm / 0.00 deg from the one before). History in cam_org.txt. -->
+    <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926 -0.01908"/>
   </xacro:sensor_d455>
 
   <!-- The Unitree 4D LiDAR L2 on top of the body (2026-11-19), mounted straight on the

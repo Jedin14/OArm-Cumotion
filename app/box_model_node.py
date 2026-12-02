@@ -24,6 +24,19 @@ depth check's correction (ctm/depth_cal.py), as a pick_interfaces/PickTarget:
                                             pick, with the arm out of view, is the box
                                             gone? (the picker's pick check)
     publishes /beast_arm/box_model/target   pick_interfaces/msg/PickTarget, each detection
+              /beast_arm/box_model/target_pose  std_msgs/Float64MultiArray, each FRONT pick (24 Nov
+                                            2026), 6 numbers: [x, y, z, roll, pitch, yaw] -- the
+                                            grip point (m, as target.position) and the front's
+                                            angle (degrees: ROS's roll / pitch / yaw about the
+                                            world's fixed x, y, z), world frame, for the arm to
+                                            set the suction cup flat on the front, e.g. of a
+                                            fallen box lying turned. The face's frame
+                                            (box_picker/v1/grip_pose.py): x into the face (the
+                                            way the cup moves in), y along its long edge
+                                            (pointed left, else up), z = x cross y. A front
+                                            square to the robot: 0 0 0. Over the 5 frames, the
+                                            median direction. A top pick: nothing here, as
+                                            before (the arm comes straight down)
               /beast_arm/box_model/image    sensor_msgs/Image (latched): the picker's drawing
                                             of each answer -- every box, the chosen face
                                             -- and of each check
@@ -45,7 +58,9 @@ depth check's correction (ctm/depth_cal.py), as a pick_interfaces/PickTarget:
                                             check_frames, score, order, skipped, passed,
                                             tilt {source, deg}, last {text, ok, message,
                                             path, photos, time}
-    listens   /beast_arm/box_model/cmd      std_msgs/String: what the picker window's keys
+    listens   /beast_arm/vacuum_size        std_msgs/Int32 (latched): the suction cup's diameter,
+                                            mm (24 Nov 2026); none: no pick
+              /beast_arm/box_model/cmd      std_msgs/String: what the picker window's keys
                                             do -- "set frames 7", "set score 0.45", "set
                                             check_frames 3", "set order v2", "pass" (next
                                             target), "skip", "reset" (forget skipped),
@@ -53,7 +68,16 @@ depth check's correction (ctm/depth_cal.py), as a pick_interfaces/PickTarget:
                                             of the target for a person), "settings"
 
     parameters  ns (/beast_arm), frames (5), world_frame (world),
-                picker_dir (box_picker/src), tool (vacuum),
+                vacuum_size_topic (/beast_arm/vacuum_size, std_msgs/Int32, latched: the
+                suction cup's diameter in mm; a box by its front only if the cup fits on
+                it, else by its top. None received, or 0: no pick. A next box with its
+                front narrower than the cup and no top seen: no pick, and a FLAG
+                warning -- a person is needed),
+                picker_dir (box_picker/src), picker_version (v2: order grid from box_picker/v2 --
+                v1 + the box size checked on each box's faces, a box of another size left out (boxes
+                in the carton but none of the size entered: no pick, a FLAG warning, "check the box
+                size entered"), the 5 pictures vote on each box; v1: box_picker/v1 as before; v2 not
+                installed: v1), tool (vacuum),
                 score (0.4: SAM's confidence to count as a box, as pick_loop.py),
                 order (grid, the default since 2026-11-16: box_picker/v1, for boxes
                 of one size in a grid -- fallen first, then the front layer, top row
@@ -90,6 +114,7 @@ from std_msgs.msg import String
 from rclpy.qos import DurabilityPolicy, QoSProfile
 import tf2_ros
 
+from std_msgs.msg import Float64MultiArray, Int32, MultiArrayDimension
 from pick_interfaces.msg import ObjectSize, PickTarget
 from pick_interfaces.srv import CheckPick, DetectTarget
 
@@ -98,6 +123,21 @@ from ctm.common import BASE_FRAME, CALIB_DIR, INFO_TOPIC, TOOL_ARM, WS, matrix_f
 
 TILT_FILE = os.path.join(CALIB_DIR, 'camera_tilt.yaml')   # the accelerometer's last tilt
 COMMANDS = ('set', 'pass', 'skip', 'reset', 'save', 'flag', 'settings')
+# The face's frame and angles (numpy only), shared with the picker: loaded from its file so box_picker/v1's
+# other modules don't come onto this node's path.
+GRIP_POSE = os.path.join(WS, 'box_picker', 'v1', 'grip_pose.py')
+GRIP_POSE_V2 = os.path.join(WS, 'box_picker', 'v2', 'grip_pose.py')   # the same file, in box_picker/v2 (25 Nov 2026)
+
+
+def _load_grip_pose():
+    import importlib.util
+    path = next((f for f in (GRIP_POSE, GRIP_POSE_V2) if os.path.isfile(f)), None)
+    if path is None:
+        return None
+    spec = importlib.util.spec_from_file_location('grip_pose', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 class BoxModelNode(Node):
@@ -109,8 +149,15 @@ class BoxModelNode(Node):
         self.declare_parameter('tool', 'vacuum')         # when a request does not say
         self.declare_parameter('world_frame', BASE_FRAME)
         self.declare_parameter('picker_dir', os.path.join(WS, 'box_picker', 'src'))
+        # order grid's folder (25 Nov 2026): 'v2' = box_picker/v2 (v1 + the box size checked on the faces + the 5
+        # pictures vote on each box); 'v1' = box_picker/v1 as before. Not there: v1.
+        self.declare_parameter('picker_version', 'v2')
         self.declare_parameter('score', 0.4)
         self.declare_parameter('order', 'grid')
+        # Fine-tuned scoring parts next to SAM 3.1's own (box_picker/v1/scoring.py, 23 Nov 2026): each outline
+        # gets the higher of the two scores. try6 = box scoring + presence; the fallback is try3_e5_scoring.pt
+        # (box scoring only). Not there, or '': SAM 3.1's own scores, as before.
+        self.declare_parameter('scoring', os.path.join(WS, 'box_picker', 'v1', 'try6_presence_scoring.pt'))
         # box_picker/src/pick_rules.py (5 Nov 2026): false -- a box on a box by its front,
         # its top only when no front was found ("top_only"); true -- the larger of front
         # and top anywhere, as before
@@ -137,11 +184,23 @@ class BoxModelNode(Node):
         self.create_subscription(ObjectSize, str(self.get_parameter('box_size_topic').value), self._on_box_size,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
                                  callback_group=cb)
+        # the suction cup's diameter in mm, published by the arm (latched, as the box size): order grid grips
+        # a box by its front only if the cup fits on it, else by its top; it doesn't pick without it (24 Nov 2026)
+        self.gripper_mm = None
+        self.declare_parameter('vacuum_size_topic', '/beast_arm/vacuum_size')
+        self.create_subscription(Int32, str(self.get_parameter('vacuum_size_topic').value), self._on_vacuum_size,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+                                 callback_group=cb)
         self._up_said = None
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         ns = str(self.get_parameter('ns').value).rstrip('/')
         self.target_pub = self.create_publisher(PickTarget, f'{ns}/box_model/target', 10)
+        self.pose_pub = self.create_publisher(Float64MultiArray, f'{ns}/box_model/target_pose', 10)
+        self.grip_pose = _load_grip_pose()
+        if self.grip_pose is None:
+            self.get_logger().warn(f'{GRIP_POSE} not found: no target_pose (install the 24 Nov '
+                                   f'2026 box_picker/v1)')
         self.image_pub = self.create_publisher(
             Image, f'{ns}/box_model/image',
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -193,6 +252,12 @@ class BoxModelNode(Node):
             self.get_logger().info('box size: ' + ('not set (a side is 0)' if size is None else
                                    '%.0f high x %.0f wide x %.0f deep mm' % size) + f' ({msg.header.frame_id})')
         self.box_size = size
+
+    def _on_vacuum_size(self, msg):
+        d = float(msg.data) if msg.data > 0 else None
+        if d != self.gripper_mm:
+            self.get_logger().info('suction cup: ' + ('not set (0)' if d is None else '%.0f mm across' % d))
+        self.gripper_mm = d
 
     def _on_accel(self, msg):
         a = msg.linear_acceleration
@@ -376,7 +441,8 @@ class BoxModelNode(Node):
                  '--score', f"{float(self.get_parameter('score').value):.2f}",
                  '--order', order if order in ('grid', 'v1', 'v2') else 'grid',
                  '--overlay', self.overlay]
-                + (['--top-faces'] if bool(self.get_parameter('top_faces').value) else []),
+                + (['--top-faces'] if bool(self.get_parameter('top_faces').value) else [])
+                + self._scoring_args() + self._grid_args(),
                 cwd=pdir, env=self._picker_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=open(os.path.join(logdir, 'box_picker.log'), 'w'), text=True, bufsize=1)
             self._start_reader()
@@ -397,6 +463,31 @@ class BoxModelNode(Node):
             self.load_error = f'box picker failed to start: {exc}' + (f' - {why}' if why else '')
             self.get_logger().error(self.load_error)
             self.ready.set()                             # (waiters see load_error)
+
+    def _grid_args(self):
+        """['--grid-dir', box_picker/<picker_version>]: v2 when installed, else v1 (the server's default)."""
+        version = str(self.get_parameter('picker_version').value or 'v1')
+        path = os.path.join(WS, 'box_picker', version)
+        if version != 'v1' and os.path.isfile(os.path.join(path, 'grid_detector.py')):
+            self.get_logger().info(f'box picker: order grid from {path}')
+            return ['--grid-dir', path]
+        if version != 'v1':
+            self.get_logger().warn(f'box picker: {path} is not there; box_picker/v1')
+        return []
+
+    def _scoring_args(self):
+        """['--scoring', path] when the scoring parameter names a file that is there, else []."""
+        path = str(self.get_parameter('scoring').value or '')
+        alt = os.path.join(WS, 'box_picker', str(self.get_parameter('picker_version').value or 'v1'),
+                           os.path.basename(path)) if path else ''
+        if path and not os.path.isfile(path) and alt and os.path.isfile(alt):
+            path = alt                                   # the same file, in box_picker/v2
+        if path and os.path.isfile(path):
+            self.get_logger().info(f'box picker scoring: the higher of SAM 3.1\'s own and {path}')
+            return ['--scoring', path]
+        if path:
+            self.get_logger().warn(f'box picker scoring: {path} is not there; SAM 3.1\'s own scores')
+        return []
 
     def _wait_for_bridge(self, port=50555, timeout=20.0):
         """Until ros_bridge.py takes connections. The picker's RosCamera starts a
@@ -578,8 +669,10 @@ class BoxModelNode(Node):
                      'RealSense udev rules): the tilt from the TF, which is not gravity\'s -- tops '
                      'may lose to fronts')
         # (a saved tilt is marked: a live reading sent with the frames goes before it)
+        grip = self.gripper_mm
         self.picker.stdin.write('pick' + ('' if up is None else ' %.5f %.5f %.5f' % tuple(up)) +
                                 (' saved' if up is not None and source != 'accelerometer' else '') +
+                                ('' if grip is None else ' grip %g' % grip) +
                                 ('' if self.box_size is None else ' box %.0f %.0f %.0f' % self.box_size) + '\n')
         self.picker.stdin.flush()
         ans = self._picker_line(60.0)
@@ -597,6 +690,10 @@ class BoxModelNode(Node):
                          'deg': round(float(np.degrees(np.arcsin(np.clip(-u[2], -1, 1)))), 1)}
         self._publish_overlay(ans)
         t = ans.get('target')
+        if not t and ans.get('no_grip'):                 # the next box can't be gripped: a person is needed
+            self.get_logger().warn(f'FLAG: {ans["why"]} - waiting (no pick until it is moved)')
+        if not t and ans.get('size_mismatch'):           # v2: boxes seen, none of the size entered: a person is needed
+            self.get_logger().warn(f'FLAG: {ans["why"]} - no pick')
         if not t and ans.get('why'):                     # e.g. no box size (order grid doesn't pick without it)
             return False, f'no box to pick - {ans["why"]} ({ans.get("seconds", "?")} s)', PickTarget()
         if not t:
@@ -642,11 +739,16 @@ class BoxModelNode(Node):
         target.position.x, target.position.y, target.position.z = (float(v) for v in position)
         target.approach = str(t.get('approach', 'front'))
         face = ans.get('face')
+        angles = None
         if face:                                         # the face, into the world
             r = t_wo[:3, :3]
             for vec, key in ((target.face_normal, 'normal'), (target.face_long, 'long')):
                 vec.x, vec.y, vec.z = (float(v) for v in r @ np.asarray(face[key], float))
             target.face_mm = [float(v) for v in face['size_mm']]
+            if self.grip_pose is not None and target.approach == 'front':   # a front's orientation (24 Nov 2026)
+                rot = self.grip_pose.rotation(r @ np.asarray(face['normal'], float),
+                                              r @ np.asarray(face['long'], float))
+                angles = self.grip_pose.rpy_deg(rot)
         target.confidence = float(agreeing) / max(frames, 1)
         target.u, target.v = float(t.get('u', 0.0)), float(t.get('v', 0.0))
         target.bbox = [0.0, 0.0, 0.0, 0.0]                 # the picker gives the face, not a box
@@ -654,6 +756,12 @@ class BoxModelNode(Node):
         target.image_height = int(info.height) if info is not None else 0
         target.num_boxes = int(t.get('num_boxes', 0))
         self.target_pub.publish(target)
+        if angles is not None:                           # [x, y, z m, roll, pitch, yaw deg], world frame
+            pose = Float64MultiArray()
+            pose.layout.dim = [MultiArrayDimension(
+                label=f'x_m y_m z_m roll_deg pitch_deg yaw_deg ({world})', size=6, stride=6)]
+            pose.data = [float(v) for v in position] + [float(v) for v in angles]
+            self.pose_pub.publish(pose)
         size = t.get('size_mm') or ['?', '?']
         # pick_rules.py: a box on a box with only its top found is picked by it as a last
         # resort, and a person is told
@@ -661,9 +769,11 @@ class BoxModelNode(Node):
                     'last resort, have a look' if t.get('top_only') else '')
         if top_only:
             self.get_logger().warn(f'box picker{top_only}')
+        turn = ('' if angles is None else
+                ' roll %+.0f pitch %+.0f yaw %+.0f deg' % tuple(angles))
         return True, (f'{target.approach}, {agreeing} of {frames} frames agree, face '
                       f'{size[0]} x {size[1]} mm, {target.num_boxes} boxes seen, at '
-                      f'x={position[0]:+.3f} y={position[1]:+.3f} z={position[2]:+.3f} '
+                      f'x={position[0]:+.3f} y={position[1]:+.3f} z={position[2]:+.3f}{turn} '
                       f'({ans.get("seconds", "?")} s){top_only}'), target
 
     # -- the pick check -----------------------------------------------------------

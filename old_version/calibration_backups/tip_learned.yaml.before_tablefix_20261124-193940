@@ -1,0 +1,2188 @@
+# Camera-learned tip corrections (ctm/tip_learn.py): what the camera saw the
+# tool tip off from where the encoders put it, per pick spot. Written by the
+# picks themselves; python3 -m ctm.tip_learn shows it, --clear starts again.
+samples:
+- arm: left
+  mode: level
+  point:
+  - 0.4982
+  - 0.2
+  - 0.4263
+  correction:
+  - -0.00016
+  - -0.0058
+  - 0.01303
+  dirs:
+  - - -0.0167
+    - -0.607
+    - -0.7945
+  - - 0.0218
+    - 0.7942
+    - -0.6072
+  how: colour
+  at: the approach
+  when: '2026-11-24T12:37:54'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 457
+  width_mm: 41.3
+- arm: left
+  mode: level
+  point:
+  - 0.4982
+  - 0.2
+  - 0.4263
+  correction:
+  - -6.0e-05
+  - -0.0023
+  - 0.00563
+  dirs:
+  - - -0.0141
+    - -0.5121
+    - -0.8588
+  - - 0.0236
+    - 0.8585
+    - -0.5123
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T12:38:01'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 1200
+  width_mm: 46.0
+- arm: left
+  mode: level
+  point:
+  - 0.4684
+  - 0.1811
+  - 0.3852
+  correction:
+  - 0.00053
+  - -0.00134
+  - 2.0e-05
+  dirs:
+  - - 0.3671
+    - -0.9301
+    - 0.0106
+  how: colour
+  at: the approach
+  when: '2026-11-24T12:39:27'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 19
+  width_mm: 65.7
+- arm: left
+  mode: level
+  point:
+  - 0.4684
+  - 0.1811
+  - 0.3852
+  correction:
+  - -0.00245
+  - -0.00286
+  - -0.01888
+  dirs:
+  - - 0.3655
+    - -0.9308
+    - 0.001
+  - - -0.1613
+    - -0.0644
+    - -0.9848
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T12:39:35'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 188
+  width_mm: 65.7
+- arm: left
+  mode: level
+  point:
+  - 0.475
+  - 0.1885
+  - 0.3809
+  correction:
+  - -0.00019
+  - 0.00335
+  - 0.00123
+  dirs:
+  - - -0.0528
+    - -0.6595
+    - -0.7498
+  - - -0.2039
+    - 0.7422
+    - -0.6384
+  how: colour
+  at: the approach
+  when: '2026-11-24T12:40:20'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 155
+  width_mm: 47.9
+- arm: left
+  mode: level
+  point:
+  - 0.475
+  - 0.1885
+  - 0.3809
+  correction:
+  - -0.00163
+  - 0.0073
+  - -0.00419
+  dirs:
+  - - -0.0656
+    - -0.6111
+    - -0.7888
+  - - -0.2002
+    - 0.7825
+    - -0.5896
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T12:40:27'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 1176
+  width_mm: 46.7
+- arm: left
+  mode: level
+  point:
+  - 0.4961
+  - 0.1984
+  - 0.3857
+  correction:
+  - -0.00029
+  - 0.00284
+  - 0.00867
+  dirs:
+  - - 0.0808
+    - -0.7953
+    - -0.6008
+  - - -0.0607
+    - 0.5977
+    - -0.7994
+  how: colour
+  at: the approach
+  when: '2026-11-24T12:41:15'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 663
+  width_mm: 37.3
+- arm: left
+  mode: level
+  point:
+  - 0.4961
+  - 0.1984
+  - 0.3857
+  correction:
+  - 0.00015
+  - -0.00144
+  - 0.00559
+  dirs:
+  - - 0.0771
+    - -0.7595
+    - -0.6459
+  - - -0.0653
+    - 0.6426
+    - -0.7634
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T12:41:24'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 1352
+  width_mm: 55.4
+- arm: left
+  mode: top-down
+  point:
+  - 0.3909
+  - 0.0837
+  - 0.3725
+  correction:
+  - 0.00016
+  - -0.00074
+  - -0.0
+  dirs:
+  - - -0.2077
+    - 0.9782
+    - 0.0
+  how: colour
+  at: the approach
+  when: '2026-11-24T12:42:59'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 0
+  width_mm: 67.5
+- arm: left
+  mode: top-down
+  point:
+  - 0.3945
+  - 0.0947
+  - 0.3744
+  correction:
+  - 0.00097
+  - -0.00405
+  - -0.0
+  dirs:
+  - - -0.233
+    - 0.9725
+    - 0.0
+  how: colour
+  at: the approach
+  when: '2026-11-24T12:50:17'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 2
+  width_mm: 57.7
+- arm: left
+  mode: top-down
+  point:
+  - 0.3945
+  - 0.0947
+  - 0.3744
+  correction:
+  - -0.00082
+  - 0.0033
+  - -0.0
+  dirs:
+  - - -0.2395
+    - 0.9709
+    - 0.0
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T12:50:25'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 19
+  width_mm: 55.0
+- arm: left
+  mode: top-down
+  point:
+  - 0.3728
+  - 0.1119
+  - 0.3807
+  correction:
+  - -0.00161
+  - 0.00524
+  - -0.0
+  dirs:
+  - - -0.2939
+    - 0.9558
+    - 0.0
+  how: colour
+  at: the approach
+  when: '2026-11-24T13:05:04'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 0
+  width_mm: 53.6
+- arm: left
+  mode: top-down
+  point:
+  - 0.3728
+  - 0.1119
+  - 0.3807
+  correction:
+  - 0.0006
+  - -0.00177
+  - -0.0
+  dirs:
+  - - -0.3208
+    - 0.9471
+    - 0.0
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T13:05:15'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 4
+  width_mm: 68.0
+- arm: left
+  mode: top-down
+  point:
+  - 0.3723
+  - 0.1121
+  - 0.3802
+  correction:
+  - -0.00043
+  - 0.00156
+  - -0.0
+  dirs:
+  - - -0.2654
+    - 0.9641
+    - 0.0
+  how: colour
+  at: the approach
+  when: '2026-11-24T13:06:28'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 22
+  width_mm: 60.2
+- arm: left
+  mode: top-down
+  point:
+  - 0.3723
+  - 0.1121
+  - 0.3802
+  correction:
+  - 0.00057
+  - -0.00177
+  - -0.0
+  dirs:
+  - - -0.3085
+    - 0.9512
+    - 0.0
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T13:06:43'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 22
+  width_mm: 59.9
+- arm: left
+  mode: top-down
+  point:
+  - 0.3719
+  - 0.1078
+  - 0.3804
+  correction:
+  - -0.00082
+  - 0.00276
+  - -0.0
+  dirs:
+  - - -0.2834
+    - 0.959
+    - 0.0
+  how: colour
+  at: the approach
+  when: '2026-11-24T14:07:50'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 0
+  width_mm: 58.3
+- arm: left
+  mode: top-down
+  point:
+  - 0.3719
+  - 0.1078
+  - 0.3804
+  correction:
+  - -0.00346
+  - 0.0108
+  - -0.0
+  dirs:
+  - - -0.3047
+    - 0.9525
+    - 0.0
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T14:08:01'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 19
+  width_mm: 35.2
+- arm: left
+  mode: top-down
+  point:
+  - 0.3729
+  - 0.1091
+  - 0.3804
+  correction:
+  - 1.0e-05
+  - -3.0e-05
+  - -0.0
+  dirs:
+  - - -0.2814
+    - 0.9596
+    - 0.0
+  how: colour
+  at: the approach
+  when: '2026-11-24T14:09:21'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 2
+  width_mm: 64.6
+- arm: left
+  mode: top-down
+  point:
+  - 0.3729
+  - 0.1091
+  - 0.3804
+  correction:
+  - -0.00176
+  - 0.00521
+  - -0.0
+  dirs:
+  - - -0.3196
+    - 0.9475
+    - 0.0
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T14:09:31'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 1
+  width_mm: 51.4
+- arm: left
+  mode: level
+  point:
+  - 0.469
+  - 0.155
+  - 0.3859
+  correction:
+  - -0.0042
+  - -0.01434
+  - -0.00698
+  dirs:
+  - - -0.2434
+    - -0.4186
+    - -0.8749
+  - - 0.1004
+    - 0.8863
+    - -0.452
+  how: colour
+  at: the approach
+  when: '2026-11-24T14:13:25'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 609
+  width_mm: 26.0
+- arm: left
+  mode: level
+  point:
+  - 0.469
+  - 0.155
+  - 0.3859
+  correction:
+  - -0.00301
+  - -0.01032
+  - -0.00498
+  dirs:
+  - - -0.2406
+    - -0.3946
+    - -0.8868
+  - - 0.107
+    - 0.8973
+    - -0.4282
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T14:13:32'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 1070
+  width_mm: 41.6
+- arm: left
+  mode: top-down
+  point:
+  - 0.373
+  - 0.1085
+  - 0.3806
+  correction:
+  - 0.00109
+  - -0.00353
+  - -0.0
+  dirs:
+  - - -0.2953
+    - 0.9554
+    - 0.0
+  how: colour
+  at: the approach
+  when: '2026-11-24T14:15:04'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 6
+  width_mm: 62.1
+- arm: left
+  mode: top-down
+  point:
+  - 0.373
+  - 0.1085
+  - 0.3806
+  correction:
+  - -0.00201
+  - 0.00635
+  - -0.0
+  dirs:
+  - - -0.3021
+    - 0.9533
+    - 0.0
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T14:15:16'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 0
+  width_mm: 26.6
+- arm: left
+  mode: top-down
+  point:
+  - 0.373
+  - 0.1087
+  - 0.3806
+  correction:
+  - -0.00086
+  - 0.00285
+  - -0.0
+  dirs:
+  - - -0.2893
+    - 0.9572
+    - 0.0
+  how: colour
+  at: the approach
+  when: '2026-11-24T14:16:15'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 0
+  width_mm: 59.3
+- arm: left
+  mode: level
+  point:
+  - 0.4819
+  - 0.2238
+  - 0.4683
+  correction:
+  - -0.00018
+  - -0.00816
+  - 0.00426
+  dirs:
+  - - -0.0091
+    - -0.4229
+    - -0.9061
+  - - 0.0196
+    - 0.9059
+    - -0.423
+  how: colour
+  at: the approach
+  when: '2026-11-24T14:42:32'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 378
+  width_mm: 36.6
+- arm: left
+  mode: level
+  point:
+  - 0.4819
+  - 0.2238
+  - 0.4683
+  correction:
+  - -6.0e-05
+  - -0.00289
+  - 0.00127
+  dirs:
+  - - -0.0084
+    - -0.389
+    - -0.9212
+  - - 0.0199
+    - 0.921
+    - -0.3891
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T14:42:40'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 911
+  width_mm: 40.1
+- arm: left
+  mode: level
+  point:
+  - 0.476
+  - 0.2327
+  - 0.5107
+  correction:
+  - 0.00031
+  - -0.00152
+  - -0.00341
+  dirs:
+  - - 0.0831
+    - -0.4047
+    - -0.9106
+  how: colour
+  at: the approach
+  when: '2026-11-24T14:45:57'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 44
+  width_mm: 43.0
+- arm: left
+  mode: level
+  point:
+  - 0.476
+  - 0.2327
+  - 0.5107
+  correction:
+  - -0.00192
+  - 0.00935
+  - -0.0086
+  dirs:
+  - - 0.0879
+    - -0.4284
+    - -0.8993
+  - - -0.1808
+    - 0.8809
+    - -0.4373
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T14:46:05'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 1258
+  width_mm: 41.3
+- arm: left
+  mode: level
+  point:
+  - 0.4762
+  - 0.2327
+  - 0.5107
+  correction:
+  - 8.0e-05
+  - -0.00037
+  - -0.00074
+  dirs:
+  - - 0.0909
+    - -0.4434
+    - -0.8917
+  how: colour
+  at: the approach
+  when: '2026-11-24T14:46:50'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 10
+  width_mm: 42.7
+- arm: left
+  mode: level
+  point:
+  - 0.4762
+  - 0.2327
+  - 0.5107
+  correction:
+  - -0.0021
+  - 0.01022
+  - -0.00765
+  dirs:
+  - - 0.0845
+    - -0.4119
+    - -0.9073
+  - - -0.1823
+    - 0.8888
+    - -0.4204
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T14:46:58'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 1141
+  width_mm: 41.4
+- arm: left
+  mode: level
+  point:
+  - 0.4555
+  - 0.1788
+  - 0.5097
+  correction:
+  - 3.0e-05
+  - -0.00096
+  - -0.00231
+  dirs:
+  - - 0.0103
+    - -0.3855
+    - -0.9227
+  how: colour
+  at: the approach
+  when: '2026-11-24T14:47:53'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 38
+  width_mm: 42.9
+- arm: left
+  mode: level
+  point:
+  - 0.4555
+  - 0.1788
+  - 0.5097
+  correction:
+  - 4.0e-05
+  - -0.00134
+  - -0.00382
+  dirs:
+  - - 0.0089
+    - -0.3317
+    - -0.9434
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T14:48:01'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 115
+  width_mm: 41.2
+- arm: left
+  mode: level
+  point:
+  - 0.4556
+  - 0.1788
+  - 0.5098
+  correction:
+  - 1.0e-05
+  - -0.00055
+  - -0.00136
+  dirs:
+  - - 0.0086
+    - -0.3772
+    - -0.9261
+  how: colour
+  at: the approach
+  when: '2026-11-24T14:48:43'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 4
+  width_mm: 43.2
+- arm: left
+  mode: level
+  point:
+  - 0.4556
+  - 0.1788
+  - 0.5098
+  correction:
+  - -3.0e-05
+  - 0.00112
+  - 0.00303
+  dirs:
+  - - 0.0079
+    - -0.345
+    - -0.9386
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T14:48:52'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 71
+  width_mm: 54.0
+- arm: left
+  mode: level
+  point:
+  - 0.4564
+  - 0.2376
+  - 0.5105
+  correction:
+  - -0.00164
+  - 0.00026
+  - -0.00873
+  dirs:
+  - - -0.1847
+    - 0.0292
+    - -0.9824
+  how: colour
+  at: the approach
+  when: '2026-11-24T14:49:41'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 0
+  width_mm: 47.6
+- arm: left
+  mode: level
+  point:
+  - 0.4564
+  - 0.2376
+  - 0.5105
+  correction:
+  - -0.00164
+  - 0.00107
+  - -0.00768
+  dirs:
+  - - -0.2069
+    - 0.1347
+    - -0.969
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T14:49:49'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V15): <origin xyz="0.01587 0.02000 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 0
+  width_mm: 48.7
+- arm: left
+  mode: level
+  point:
+  - 0.3442
+  - 0.1201
+  - 0.3835
+  correction:
+  - -0.00012
+  - -0.00022
+  - -0.00032
+  dirs:
+  - - -0.3056
+    - -0.5374
+    - -0.786
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T15:32:01'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 2
+  width_mm: 36.3
+- arm: left
+  mode: level
+  point:
+  - 0.3528
+  - 0.1083
+  - 0.3827
+  correction:
+  - -0.00779
+  - -0.01408
+  - -0.01985
+  dirs:
+  - - -0.3048
+    - -0.5509
+    - -0.7769
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T15:33:03'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 33
+  width_mm: 16.7
+- arm: left
+  mode: level
+  point:
+  - 0.3528
+  - 0.1083
+  - 0.3827
+  correction:
+  - -0.00212
+  - -0.00382
+  - -0.00513
+  dirs:
+  - - -0.314
+    - -0.5675
+    - -0.7612
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T15:33:24'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 0
+  width_mm: 49.8
+- arm: left
+  mode: level
+  point:
+  - 0.4906
+  - 0.2555
+  - 0.5181
+  correction:
+  - 0.00074
+  - -0.00349
+  - -0.00734
+  dirs:
+  - - 0.0905
+    - -0.4279
+    - -0.8993
+  how: colour
+  at: the approach
+  when: '2026-11-24T15:34:49'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 3
+  width_mm: 41.2
+- arm: left
+  mode: level
+  point:
+  - 0.4906
+  - 0.2555
+  - 0.5181
+  correction:
+  - -0.00099
+  - 0.00469
+  - -0.00882
+  dirs:
+  - - 0.0852
+    - -0.403
+    - -0.9112
+  - - -0.1885
+    - 0.8915
+    - -0.4119
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T15:34:57'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 490
+  width_mm: 39.7
+- arm: left
+  mode: level
+  point:
+  - 0.4052
+  - 0.0994
+  - 0.388
+  correction:
+  - -0.00106
+  - -0.01209
+  - -0.00681
+  dirs:
+  - - -0.0762
+    - -0.8687
+    - -0.4894
+  how: colour
+  at: the approach
+  when: '2026-11-24T15:38:59'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 92
+  width_mm: 23.6
+- arm: left
+  mode: level
+  point:
+  - 0.4052
+  - 0.0994
+  - 0.388
+  correction:
+  - -0.00105
+  - -0.01255
+  - -0.00655
+  dirs:
+  - - -0.0743
+    - -0.8816
+    - -0.4661
+  - - -0.0727
+    - 0.471
+    - -0.8791
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T15:39:05'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 606
+  width_mm: 36.4
+- arm: left
+  mode: level
+  point:
+  - 0.3934
+  - 0.0915
+  - 0.3873
+  correction:
+  - -0.0006
+  - -0.01184
+  - -0.00507
+  dirs:
+  - - -0.0464
+    - -0.9184
+    - -0.393
+  how: colour
+  at: the approach
+  when: '2026-11-24T15:39:51'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 35
+  width_mm: 23.4
+- arm: left
+  mode: level
+  point:
+  - 0.3934
+  - 0.0915
+  - 0.3873
+  correction:
+  - -0.00087
+  - -0.01127
+  - -0.00824
+  dirs:
+  - - -0.0462
+    - -0.9194
+    - -0.3906
+  - - -0.0756
+    - 0.3931
+    - -0.9164
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T15:39:56'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 436
+  width_mm: 37.5
+- arm: left
+  mode: level
+  point:
+  - 0.5365
+  - 0.1289
+  - 0.7339
+  correction:
+  - -0.00071
+  - -0.01829
+  - 0.00126
+  dirs:
+  - - -0.038
+    - 0.8817
+    - -0.4704
+  - - 0.1767
+    - 0.4692
+    - 0.8652
+  how: colour
+  at: the approach
+  when: '2026-11-24T18:33:39'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 860
+  width_mm: 33.9
+- arm: left
+  mode: level
+  point:
+  - 0.4455
+  - 0.0429
+  - 0.609
+  correction:
+  - -0.00019
+  - 0.00599
+  - 0.00108
+  dirs:
+  - - -0.0317
+    - 0.9837
+    - 0.1769
+  how: colour
+  at: the approach
+  when: '2026-11-24T18:36:16'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 3
+  width_mm: 65.7
+- arm: left
+  mode: level
+  point:
+  - 0.4455
+  - 0.0429
+  - 0.609
+  correction:
+  - 0.00029
+  - -0.009
+  - 0.00238
+  dirs:
+  - - -0.0312
+    - 0.9662
+    - -0.256
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T18:36:24'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 36
+  width_mm: 49.6
+- arm: left
+  mode: level
+  point:
+  - 0.4087
+  - 0.1178
+  - 0.5916
+  correction:
+  - -1.0e-05
+  - -0.00098
+  - 0.00762
+  dirs:
+  - - 0.0007
+    - 0.1274
+    - -0.9919
+  how: colour
+  at: the approach
+  when: '2026-11-24T18:43:09'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 110
+  width_mm: 49.4
+- arm: left
+  mode: level
+  point:
+  - 0.4087
+  - 0.1178
+  - 0.5916
+  correction:
+  - -1.0e-05
+  - -0.00248
+  - 0.00759
+  dirs:
+  - - 0.0018
+    - 0.3103
+    - -0.9506
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T18:43:17'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 0
+  width_mm: 49.3
+- arm: left
+  mode: level
+  point:
+  - 0.4466
+  - 0.1178
+  - 0.5919
+  correction:
+  - -1.0e-05
+  - -0.0015
+  - 0.00997
+  dirs:
+  - - 0.0009
+    - 0.149
+    - -0.9888
+  how: colour
+  at: the approach
+  when: '2026-11-24T18:44:03'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 0
+  width_mm: 44.8
+- arm: left
+  mode: level
+  point:
+  - 0.4466
+  - 0.1178
+  - 0.5919
+  correction:
+  - -2.0e-05
+  - -0.00393
+  - 0.00989
+  dirs:
+  - - 0.0021
+    - 0.3694
+    - -0.9293
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T18:44:12'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: null
+  n_depth: 0
+  width_mm: 45.0
+- arm: left
+  mode: level
+  point:
+  - 0.5574
+  - 0.254
+  - 0.6063
+  correction:
+  - -0.00164
+  - -0.01544
+  - -0.00901
+  dirs:
+  - - -0.0859
+    - 0.3038
+    - -0.9489
+  - - 0.0738
+    - 0.9517
+    - 0.298
+  how: colour
+  at: the approach
+  when: '2026-11-24T19:19:10'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 263
+  width_mm: 38.7
+- arm: left
+  mode: level
+  point:
+  - 0.5574
+  - 0.254
+  - 0.6063
+  correction:
+  - -0.00034
+  - 0.00154
+  - -0.00394
+  dirs:
+  - - -0.0811
+    - 0.363
+    - -0.9282
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T19:19:19'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 0
+  width_mm: 41.3
+- arm: left
+  mode: level
+  point:
+  - 0.545
+  - 0.2553
+  - 0.5126
+  correction:
+  - -0.00215
+  - -0.0177
+  - -0.0033
+  dirs:
+  - - -0.1359
+    - -0.0144
+    - -0.9906
+  - - 0.092
+    - 0.9954
+    - -0.0271
+  how: colour
+  at: the approach
+  when: '2026-11-24T19:20:27'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 406
+  width_mm: 38.4
+- arm: left
+  mode: level
+  point:
+  - 0.545
+  - 0.2553
+  - 0.5126
+  correction:
+  - -0.00139
+  - -0.01066
+  - -0.0027
+  dirs:
+  - - -0.1332
+    - 0.0147
+    - -0.991
+  - - 0.096
+    - 0.9954
+    - 0.0019
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T19:20:35'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 855
+  width_mm: 42.7
+- arm: left
+  mode: level
+  point:
+  - 0.5369
+  - 0.1576
+  - 0.5049
+  correction:
+  - -0.00152
+  - -0.00315
+  - -0.00942
+  dirs:
+  - - -0.1463
+    - -0.0296
+    - -0.9888
+  - - 0.0393
+    - 0.9986
+    - -0.0357
+  how: colour
+  at: the approach
+  when: '2026-11-24T19:21:22'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 1137
+  width_mm: 40.7
+- arm: left
+  mode: level
+  point:
+  - 0.5369
+  - 0.1576
+  - 0.5049
+  correction:
+  - -0.00127
+  - -0.00438
+  - -0.0073
+  dirs:
+  - - -0.1462
+    - -0.0279
+    - -0.9889
+  - - 0.0396
+    - 0.9986
+    - -0.034
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T19:21:31'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 855
+  width_mm: 40.8
+- arm: left
+  mode: level
+  point:
+  - 0.5339
+  - 0.0594
+  - 0.5124
+  correction:
+  - -0.00134
+  - -0.0042
+  - -0.01175
+  dirs:
+  - - -0.1066
+    - -0.3346
+    - -0.9363
+  how: colour
+  at: the approach
+  when: '2026-11-24T19:22:20'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 24
+  width_mm: 65.5
+- arm: left
+  mode: level
+  point:
+  - 0.5339
+  - 0.0594
+  - 0.5124
+  correction:
+  - -0.00184
+  - 0.00035
+  - -0.01513
+  dirs:
+  - - -0.1204
+    - 0.0231
+    - -0.9925
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T19:22:25'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 56
+  width_mm: 65.2
+- arm: left
+  mode: level
+  point:
+  - 0.5277
+  - 0.0602
+  - 0.5133
+  correction:
+  - -0.0003
+  - 0.00676
+  - -0.0067
+  dirs:
+  - - 0.0051
+    - -0.9056
+    - -0.4241
+  - - -0.0318
+    - 0.4237
+    - -0.9052
+  how: colour
+  at: the approach
+  when: '2026-11-24T19:23:09'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 375
+  width_mm: 62.8
+- arm: left
+  mode: level
+  point:
+  - 0.5277
+  - 0.0602
+  - 0.5133
+  correction:
+  - -0.0
+  - 0.00019
+  - 0.0001
+  dirs:
+  - - 0.0041
+    - -0.8919
+    - -0.4522
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T19:23:14'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 8
+  width_mm: 63.3
+- arm: left
+  mode: level
+  point:
+  - 0.5275
+  - 0.0602
+  - 0.5134
+  correction:
+  - -0.0002
+  - 0.00498
+  - -0.00447
+  dirs:
+  - - 0.0083
+    - -0.8606
+    - -0.5093
+  - - -0.0279
+    - 0.5089
+    - -0.8604
+  how: colour
+  at: the approach
+  when: '2026-11-24T19:26:40'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 331
+  width_mm: 58.2
+- arm: left
+  mode: level
+  point:
+  - 0.5275
+  - 0.0602
+  - 0.5134
+  correction:
+  - 1.0e-05
+  - -0.00065
+  - -0.00038
+  dirs:
+  - - 0.0085
+    - -0.8642
+    - -0.5031
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T19:26:45'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 30
+  width_mm: 59.0
+- arm: left
+  mode: level
+  point:
+  - 0.502
+  - 0.0656
+  - 0.5149
+  correction:
+  - 0.0
+  - -0.00015
+  - -9.0e-05
+  dirs:
+  - - 0.0226
+    - -0.8503
+    - -0.5258
+  how: colour
+  at: the approach
+  when: '2026-11-24T19:28:51'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 120
+  width_mm: 53.2
+- arm: left
+  mode: level
+  point:
+  - 0.502
+  - 0.0656
+  - 0.5149
+  correction:
+  - -7.0e-05
+  - 0.00268
+  - 0.0016
+  dirs:
+  - - 0.0228
+    - -0.8585
+    - -0.5123
+  how: colour
+  at: 5 cm short
+  when: '2026-11-24T19:28:56'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 0
+  width_mm: 57.5

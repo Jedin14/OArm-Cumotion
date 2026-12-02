@@ -288,10 +288,14 @@ def _out_stops(standoffs):
     return sorted({round(x, 6) for s in standoffs for x in (s, s + PRE)})
 
 
-def _press_pasts(args):
-    """How far past the face the press may aim: --past-contact, 1 cm, 3 mm (as
+def _press_pasts(args, app=None):
+    """How far past the face the press may aim: --past-contact (TOP DOWN
+    --top-past-contact, 2026-11-24: app._past_list()), 2 cm, 1 cm, 3 mm (as
     _solve_standoff_at tries them)."""
-    past = max(float(getattr(args, 'past_contact', 0.02)), MIN_PAST)
+    pick = getattr(app, '_past_list', None)
+    if callable(pick):
+        return sorted(set(max(float(b), MIN_PAST) for b in pick()))
+    past = max(float(getattr(args, 'past_contact', 0.025)), MIN_PAST)
     return sorted(set((past, min(past, 0.01), min(past, MIN_PAST))))
 
 
@@ -319,7 +323,7 @@ def rank(app, arm, aim, point, origin, start):
     kin = _kin(node, arm)
     tip = float(args.tip_offsets[arm])
     touch_off = float(getattr(args, 'touch_offset', 0.0))
-    bs = _press_pasts(args)
+    bs = _press_pasts(args, app)
     standoffs = _standoffs(app, near_d)
     limit_margin = float(getattr(args, 'limit_margin', 0.10))
     start_q = np.asarray(start if start is not None else HOME_JOINTS, float)
@@ -381,6 +385,9 @@ def rank(app, arm, aim, point, origin, start):
         key_s = round(s, 6)
         q_above, q_contact = out[key_s][1][r], press[0.0][1][r]
         q_pre = out[round(s + PRE, 6)][1][r]
+        # the nearer approach points that solve too: tried when this one stands in the map
+        # (2026-11-24: every way in "from 10 cm" refused for voxels 11-17 cm before the face)
+        nearer = [(s2, out[round(s2, 6)][1][r], out[round(s2 + PRE, 6)][1][r]) for s2 in good[1:]]
         margin = float(min(out[key_s][2][r], press[b][2][r]))
         posture = float(joint_margin(np.array([q_above, q_near[r], q_contact]), lim).min())
         j7 = min(min(q[6] - lo7, hi7 - q[6]) for q in (q_above, q_near[r], q_contact))
@@ -394,7 +401,7 @@ def rank(app, arm, aim, point, origin, start):
              'q_pre': q_pre, 'q_above': q_above, 'q_near': q_near[r], 'q_contact': q_contact,
              'margin': margin, 'posture_margin': posture, 'margin_ok': posture >= limit_margin,
              'j7_room': float(j7), 'oblique': oblique, 'travel': travel, 'cost': cost,
-             'room': None, 'tier': None}
+             'room': None, 'tier': None, 'nearer': nearer}
         e['key'] = (0 if e['margin_ok'] else 1, int(oblique // OBLIQUE_BIN), cost)
         entries.append(e)
         per_cand.setdefault(c, []).append(e)
@@ -958,6 +965,8 @@ def _preplan(app, arm, aim, point, origin, start):
         _log(node, f'{arm} fast reach: {e["label"]}, from {_cm(e["standoff"])} cm '
              f'(margin {e["margin"]:.2f} rad, {e["oblique"]:.0f} deg off the face): '
              + ('plans' if plan is not None else why))
+        if plan is None and why == 'the approach posture touches something':
+            plan = _try_nearer(app, arm, e, ctx, late)
         if plan is not None:
             return _done(node, arm, plan, ctx, map_version)
         i += 1
@@ -982,6 +991,8 @@ def _preplan(app, arm, aim, point, origin, start):
                      f'(EDGE: margin {e["margin"]:.2f} rad, room '
                      f'{"1 cm only" if e["room"] is False else "ok"}): '
                      + ('plans' if plan is not None else why))
+                if plan is None and why == 'the approach posture touches something':
+                    plan = _try_nearer(app, arm, e, ctx, late)
                 if plan is not None:
                     return _done(node, arm, plan, ctx, map_version)
     text = app._notes_text() if hasattr(app, '_notes_text') else \
@@ -1001,8 +1012,47 @@ def _preplan(app, arm, aim, point, origin, start):
                       + (f' ({text})' if text else ''))
     if ctx['paths'] and not any(k in notes for k in ('blocked', 'press')):
         return None, 'no collision-free path to the approach point (something is in the way)'
+    if any(k in notes for k in ('blocked', 'the approach posture touches something in the map')) \
+            and hasattr(node, 'lidar_dump'):
+        node.lidar_dump()                            # (what the LiDAR put there, for a look)
     return None, (f'the straight line in {how} is blocked from every way in tried'
                   + (f' ({text})' if text else '') + seen)
+
+
+NEARER_TRIES = 2                   # nearer approach points tried per way in, when blocked
+
+
+def _nearer(e, n=NEARER_TRIES):
+    """The way in `e` from its nearer approach points that solve (e['nearer']), as entries
+    of their own: the same line, contact and press, the approach (and its postures) nearer
+    the face. The farther of them first."""
+    out = []
+    for s2, q_above, q_pre in (e.get('nearer') or [])[:n]:
+        e2 = dict(e)
+        e2.update(standoff=s2, approach=np.asarray(e['contact'], float) - np.asarray(e['way'], float) * s2,
+                  q_above=q_above, q_pre=q_pre, nearer=[])
+        out.append(e2)
+    return out
+
+
+def _try_nearer(app, arm, e, ctx, late):
+    """`e`'s approach posture stands in the map: the same way in from nearer approach
+    points (its line from there checked, and the path to it planned, as any) -- the
+    first that plans, or None. Voxels short of a face (LiDAR fog where the camera cannot
+    judge, 2026-11-24) lie in front of the far approach point, not the near ones."""
+    node = app.node
+    for e2 in _nearer(e):
+        if late():
+            return None
+        plan, why = _try(app, arm, e2, ctx)
+        _log(node, f'{arm} fast reach: {e2["label"]}, from {_cm(e2["standoff"])} cm (nearer, the '
+             f'farther approach posture stood in the map): '
+             + ('plans' if plan is not None else why))
+        if plan is not None:
+            return plan
+        if why != 'the approach posture touches something':
+            return None                              # (nearer will not help with that)
+    return None
 
 
 def _done(node, arm, plan, ctx, map_version):

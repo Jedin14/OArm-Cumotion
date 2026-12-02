@@ -83,7 +83,7 @@ class FakeDetector:
         self.box = SimpleNamespace(mask=b.mask, pick=b.pick, bbox=[xs.min(), ys.min(), xs.max(), ys.max()])
         self.last = None
 
-    def detect_frames(self, frames, intr, up, avoid=(), box_size=None):
+    def detect_frames(self, frames, intr, up, avoid=(), box_size=None, gripper_mm=None):
         f = self.box.pick
         self.last = (None, [self.box], 0)
         return {"u": float(f.centroid_px[0]), "v": float(f.centroid_px[1]), "x_m": float(f.centroid[0]),
@@ -117,7 +117,7 @@ def run(name, script, arm_out_frame, holding=None, box_size=(80, 100, 40)):
     with tempfile.TemporaryDirectory() as tmp:
         s = server(tmp)
         s.cam = bps.LockedCamera(FakeCamera(script))
-        answer = s.pick(["box", *[str(v) for v in box_size]])
+        answer = s.pick(["grip", "15", "box", *[str(v) for v in box_size]])
         assert answer["target"] is not None, answer
         while s.cam._cam.at < arm_out_frame and not s.watch.done.is_set():
             time.sleep(0.02)

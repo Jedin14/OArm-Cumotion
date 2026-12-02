@@ -66,11 +66,15 @@ layers use D only, never W, H or t: a box can be much shallower than its front i
    Columns: inside a row, left to right along across.
 
 6. ORDER
-   Fallen boxes first, each by its largest face (its front or its top), the highest first, then
-   the nearest, then the leftmost.
-   Then the grid by its front: layer 1 row by row from the top, each row left to right; then layer
-   2 the same way, and so on. A grid box with no front in view (only its top) is gripped by its
-   top. Hidden boxes are not listed: only outlines found in the picture.
+   Fallen boxes first, the highest first, then the nearest, then the leftmost.
+   Then the grid: layer 1 row by row from the top, each row left to right; then layer 2 the same
+   way, and so on. Hidden boxes are not listed: only outlines found in the picture.
+   The face (24 Nov 2026; before, a fallen box by the larger of its front and top): every box,
+   fallen or not, by its front (quicker for the arm than from above) when the suction cup fits on
+   it (both sides of the front at least the cup's diameter, frame["gripper_mm"]); else by its top.
+   A box with neither (front too small, no top seen) can't be gripped: the order stops there
+   ("no_grip"), and the pick loop waits and raises a flag. A grid box with no front in view at all
+   is gripped by its top ("top_only", as before).
 
 grid_boxes: the grid's places seen from the front: each grid box (an outline as wide as k boxes
 counts k), less those right behind a nearer grid box of the same row.
@@ -301,8 +305,17 @@ def seen_places(grid, W):
     return n
 
 
+def grip_face(p, grip_m):
+    """The face to grip: the front when the cup (diameter grip_m; None: not checked) fits on it,
+    else the top; None when neither."""
+    if p.front is not None and (grip_m is None or min(p.front.size_mm) / 1000.0 >= grip_m):
+        return p.front
+    return p.top
+
+
 def pick(p, face):
     return {"box": p.i, "face": "front" if face is p.front else "top", "fallen": p.fallen,
+            "no_front": p.front is None,
             "uv": tuple(map(float, face.centroid_px)), "xyz": tuple(map(float, face.centroid)),
             "cell": None if p.fallen else (p.layer, p.row, p.col),
             "corners_px": np.asarray(face.corners_px, float).tolist(), "size_mm": tuple(map(float, face.size_mm)),
@@ -340,11 +353,19 @@ def order(frame):
     layers = lattice(grid, W, H, known)
     D, how = depth(grid, layers, W, H, known)
 
-    picks = [pick(p, max([f for f in (p.front, p.top) if f is not None], key=lambda f: f.area_mm2))
-             for p in sorted(fallen, key=lambda p: (-p.hi, p.f, p.a))]
-    picks += [pick(p, p.front if p.front is not None else p.top)
-              for p in sorted(grid, key=lambda p: (p.layer, p.row, p.a))]
-    out = {"picks": picks, "grid_boxes": seen_places(grid, W),
+    grip = frame.get("gripper_mm")
+    grip_m = None if grip is None else grip / 1000.0
+    picks, no_grip = [], None
+    for p in sorted(fallen, key=lambda p: (-p.hi, p.f, p.a)) + sorted(grid, key=lambda p: (p.layer, p.row, p.a)):
+        face = grip_face(p, grip_m)
+        if face is None:                   # can't be gripped: stop here, a person is needed
+            no_grip = {"box": p.i, "fallen": p.fallen, "cell": None if p.fallen else (p.layer, p.row, p.col),
+                       "front_mm": [round(float(v)) for v in p.front.size_mm],
+                       "why": f"front {p.front.size_mm[0]:.0f} x {p.front.size_mm[1]:.0f} mm is smaller than the "
+                              f"suction cup ({grip:.0f} mm) and no top seen"}
+            break
+        picks.append(pick(p, face))
+    out = {"picks": picks, "no_grip": no_grip, "gripper_mm": grip, "grid_boxes": seen_places(grid, W),
            "box_size_mm": (W * 1000, H * 1000, None if D is None else D * 1000), "box_depth_from": how,
            "forward": fwd, "carton": found}
     if frame.get("debug"):

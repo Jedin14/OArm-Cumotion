@@ -30,6 +30,14 @@ Requests, one line each; every answer carries "settings":
               /beast_arm/held_object/fixed_size, the size entered in the robot's GUI).
               Order grid uses its depth for the layers (box_picker/v1/grid_order.py, 18 Nov
               2026) and doesn't pick without it: no target, "why": "box size not set ..."
+    pick ... grip D      with the suction cup's diameter in mm (the node reads /beast_arm/vacuum_size,
+              24 Nov 2026): order grid grips a box by its front only if the cup fits on it,
+              else by its top. Without it: no target, "why": "suction cup size not received ...".
+              The next box with its front narrower than the cup and no top seen: no target,
+              "why": "can't grip ...", "no_grip" (a person is needed). With box_picker/v2
+              (--grid-dir ../v2, 25 Nov 2026): boxes in the carton but none of the box size
+              (faces measured from depth): no target, "why": "box size: ... check the box size
+              entered", "size_mismatch": {"seen", "faces", "size"} (a person is needed)
     check [held|empty]   after the pick, with the arm out of the view: the
               result of the pick check (2026-11-11: the Pick Check team's new one,
               pick_watch.py: box_picker/v1's when there, else box_picker/src's). From the
@@ -93,9 +101,11 @@ end score 0.45-0.6), --order v1 (stack tops, highest first, then nearest, then
 leftmost) or v2 (the leftmost free box).
 
 Order grid (2026-11-16, the default): box_picking's v1, in box_picker/v1/ (grid_order.py), for
-boxes of one size stacked in a grid: fallen boxes first, each by its largest face (usually its
-top); then the front layer, the top row first, each row left to right, by the front face; then
-the next layer back. The same SAM 3.1 as the old picker (loaded once) and the same faces.py from
+boxes of one size stacked in a grid: fallen boxes first; then the front layer, the top row first,
+each row left to right; then the next layer back. Each box by its front when the suction cup fits
+on it, else by its top (24 Nov 2026; before, a fallen box by its larger face). For a front pick,
+the face's direction ("face": normal, long) is the median over the frames that agree (grip_pose.py);
+a top pick's is as before. The same SAM 3.1 as the old picker (loaded once) and the same faces.py from
 box_picker/src. Its target carries, besides the old fields: "fallen", "cell" ([layer, row,
 column] from 1; null for a fallen box), "box_size_mm" ([w, h, d]) and "next" (the next 3 picks).
 In "boxes", why_not says where a box is in the order, or "outside the carton in front" (v2: only
@@ -332,15 +342,31 @@ class Orders:
     def best_frame(self):
         return self.used.best_frame
 
-    def detect_frames(self, frames, intr, up, avoid=(), box_size=None):
+    def detect_frames(self, frames, intr, up, avoid=(), box_size=None, gripper_mm=None):
         if self.order == "grid":
             self.used = self.grid
-            return self.grid.detect_frames(frames, intr, up, avoid=avoid, box_size=box_size)
+            return self.grid.detect_frames(frames, intr, up, avoid=avoid, box_size=box_size, gripper_mm=gripper_mm)
         self.old.order, self.used = self.order, self.old
         return self.used.detect_frames(frames, intr, up, avoid=avoid)
 
     def annotate(self, color):
         return self.used.annotate(color)
+
+    def no_grip(self):
+        """Order grid: the next box when it can't be gripped (grid_order's "no_grip": box, why, ...) in the
+        last answer, else None."""
+        if self.used is not self.grid or self.grid is None or self.grid.res is None:
+            return None
+        ng = self.grid.res.get("no_grip")
+        return None if ng is None else {k: v for k, v in ng.items() if k != "cell"} | {
+            "cell": None if ng.get("cell") is None else [int(c) + 1 for c in ng["cell"]]}
+
+    def size_mismatch(self):
+        """Order grid with box_picker/v2: boxes seen in the carton, none of the box size given ({"seen",
+        "faces", "size"}), in the last answer; else None (v1 has no such check)."""
+        if self.used is not self.grid or self.grid is None or self.grid.res is None:
+            return None
+        return self.grid.res.get("size_mismatch")
 
     def grid_picks(self):
         """Order grid: {box index: (place in the order from 0, the grid picker's pick)} of the
@@ -424,7 +450,10 @@ class Server:
         return {"frames": a.frames, "check_frames": a.check_frames, "score": round(a.score, 2),
                 "order": self.detector.order, "top_faces": bool(getattr(self.detector, "top_faces", False)),
                 "skipped": len(self.skipped), "passed": len(self.passed),
-                "box_size": getattr(self, "box_size", None), "record": getattr(self, "record", False)}
+                "box_size": getattr(self, "box_size", None), "gripper_mm": getattr(self, "gripper_mm", None),
+                "record": getattr(self, "record", False),
+                "scoring": os.path.basename(a.scoring) if getattr(a, "scoring", None) else None,
+                "picker": os.path.basename(os.path.normpath(getattr(a, "grid_dir", "../v1")))}
 
     def write(self, key, img):
         if img is None:
@@ -447,6 +476,15 @@ class Server:
         args, detector, cam = self.args, self.detector, self.cam
         self.stop_watch()
         self.box_size = None                             # "box H W D" at the end: the robot's box size
+        self.gripper_mm = None                           # "grip D": the suction cup's diameter, mm
+        if "grip" in words:
+            k = words.index("grip")
+            try:
+                d = float(words[k + 1])
+                self.gripper_mm = d if d > 0 else None
+            except (ValueError, IndexError):
+                pass
+            words = words[:k] + words[k + 2:]
         if "box" in words:
             k = words.index("box")
             try:
@@ -467,22 +505,31 @@ class Server:
             given = None                                 # live, with the frames: before a saved one
         up_now, up_source = ((given, "given") if given is not None else
                              (camera, "camera") if camera is not None else (self.up, "pitch"))
-        if detector.order == "grid" and self.box_size is None:   # no box size: no pick (18 Nov 2026)
+        why_not = ("box size not set: enter it in the robot's GUI (/beast_arm/held_object/fixed_size)"
+                   if self.box_size is None else
+                   "suction cup size not received (/beast_arm/vacuum_size, the cup's diameter in mm)"
+                   if self.gripper_mm is None else None)
+        if detector.order == "grid" and why_not:         # no box or cup size: no pick (18 / 24 Nov 2026)
             self.before = None
             if frames:
                 cv2.imwrite(args.overlay, frames[-1][0])
             return {"target": None, "boxes": [], "face": None, "overlay": args.overlay if frames else None,
                     "size": [int(frames[0][0].shape[1]), int(frames[0][0].shape[0])] if frames else None,
                     "carton": None, "picker_view": None, "close_up": None,
-                    "why": "box size not set: enter it in the robot's GUI (/beast_arm/held_object/fixed_size)",
+                    "why": why_not,
                     "took": {"pictures": round(t1 - t0, 2), "picker": 0.0},
                     "up": [round(float(v), 5) for v in up_now], "up_source": up_source,
                     "time": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": round(time.time() - t0, 2)}
         size = self.box_size if detector.order == "grid" else None
-        result = detector.detect_frames(frames, cam.intr, up_now, avoid=self.skipped + self.passed, box_size=size)
-        if result is None and self.passed:                # no box after the passed ones: the first again
+        grip = self.gripper_mm if detector.order == "grid" else None
+        result = detector.detect_frames(frames, cam.intr, up_now, avoid=self.skipped + self.passed, box_size=size,
+                                        gripper_mm=grip)
+        no_grip = detector.no_grip() if result is None and hasattr(detector, "no_grip") else None
+        if result is None and self.passed and no_grip is None:   # no box after the passed ones: the first again
             self.passed.clear()
-            result = detector.detect_frames(frames, cam.intr, up_now, avoid=self.skipped, box_size=size)
+            result = detector.detect_frames(frames, cam.intr, up_now, avoid=self.skipped, box_size=size,
+                                            gripper_mm=grip)
+            no_grip = detector.no_grip() if result is None and hasattr(detector, "no_grip") else None
         t2 = time.time()
         self.before, self.before_up = None, up_now
         if result is not None and detector.last is not None and detector.last[2] is not None:
@@ -545,6 +592,8 @@ class Server:
             best = frames[detector.best_frame or 0]
             if target is not None and found[target].pick is not None:
                 face = face_axes(found[target].pick, cam.intr)
+                if result.get("normal") and result.get("long"):   # order grid, a front: the median over the frames
+                    face.update(normal=result["normal"], long=result["long"])
             cv2.imwrite(args.overlay, best[0])              # clean: the GUI draws
             overlay = args.overlay
             try:                                            # the pictures are extras: never fail on them
@@ -569,7 +618,17 @@ class Server:
             overlay = args.overlay
         size = [int(frames[0][0].shape[1]), int(frames[0][0].shape[0])] if frames else None
         carton = detector.carton() if hasattr(detector, "carton") else None
+        extra = {}
+        if no_grip is not None:                             # the next box can't be gripped: a person is needed
+            extra = {"why": "can't grip the next box: " + no_grip["why"], "no_grip": no_grip}
+        mismatch = detector.size_mismatch() if result is None and hasattr(detector, "size_mismatch") else None
+        if mismatch is not None and no_grip is None:        # v2: boxes in the carton, none of the size entered
+            sz = " x ".join(f"{v:g}" for v in mismatch["size"])
+            extra = {"why": f"box size: {mismatch['seen']} box-like thing{'s' if mismatch['seen'] > 1 else ''} in "
+                            f"the carton, none is {sz} mm ({'; '.join(mismatch['faces'])}): check the box size entered",
+                     "size_mismatch": mismatch}
         return {"target": result, "boxes": boxes, "face": face, "overlay": overlay, "size": size, "carton": carton,
+                **extra,
                 "picker_view": self.write("picker", self.picker_img), "close_up": self.write("crop", self.crop),
                 "took": {"pictures": round(t1 - t0, 2), "picker": round(t2 - t1, 2)},
                 "up": [round(float(v), 5) for v in up_now], "up_source": up_source,
@@ -818,8 +877,11 @@ def main():
                     help="grid: boxes in a grid (box_picker/v1): fallen first, then the front layer, top row, "
                          "left to right; v1: stack tops (highest first), then nearest, then leftmost; "
                          "v2: leftmost free box")
+    ap.add_argument("--scoring", help="a fine-tuned scoring part (box_picker/v1/*_scoring.pt): each outline gets "
+                                      "the higher of SAM 3.1's own score and its (box_picker/v1/scoring.py)")
     ap.add_argument("--grid-dir", default="../v1",
-                    help="order grid's folder (box_picker/v1), from the working directory box_picker/src")
+                    help="order grid's folder, from the working directory box_picker/src: ../v1, or ../v2 (25 Nov "
+                         "2026: v1 + the box size checked on the faces + the 5 pictures vote on each box)")
     ap.add_argument("--top-faces", action="store_true",
                     help="pick_rules.py: tops anywhere (the larger of front and top, also for a box on "
                          "a box), as before 5 Nov 2026; default: a box on a box by its front")
@@ -841,6 +903,17 @@ def main():
     from rgbd import open_camera, save
     old = PickDetector(score=args.score, order=args.order if args.order != "grid" else "v1",
                        top_faces=args.top_faces)
+    if args.scoring:                                   # 23 Nov 2026: plain white boxes scored 0.3-0.5 by SAM alone
+        if os.path.isfile(args.scoring):
+            try:
+                from scoring import add_tuned_scoring
+                add_tuned_scoring(old.finder, args.scoring)
+            except Exception as exc:                   # noqa: BLE001 - SAM as it is still works
+                print(f"scoring: {args.scoring} not used ({exc}); SAM 3.1's own scores", file=sys.stderr)
+                args.scoring = None
+        else:
+            print(f"scoring: {args.scoring} is not there; SAM 3.1's own scores", file=sys.stderr)
+            args.scoring = None
     try:
         from grid_detector import GridDetector
         grid = GridDetector(finder=old.finder)         # the same SAM 3.1, loaded once

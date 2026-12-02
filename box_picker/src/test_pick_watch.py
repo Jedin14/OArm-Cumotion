@@ -9,8 +9,8 @@ Run: python test_pick_watch.py
 import numpy as np
 
 from faces import analyse, choose_target, up_from_pitch
-from pick_watch import (CLEAR_FRAMES, DROP_FRAMES, MOVED_FRAMES, SETTLE_S, STEADY_FRAMES, STILL_S, PickTracker,
-                        PickWatcher)
+from pick_watch import (CLEAR_FRAMES, DROP_FRAMES, MOVED_FRAMES, SETTLE_S, STALE_ARM_OUT_S, STEADY_FRAMES, STILL_S,
+                        PickTracker, PickWatcher)
 from test_faces import INTR, PITCH, box_world, check, render
 
 FRONT_TARGET = box_world(-0.06, 0.45, (0.10, 0.08, 0.04))     # upright: picked from the front
@@ -356,13 +356,22 @@ def outline_with_lip_missed(noise=0.0, holes=0.0):
 
 @case
 def arm_out_missed_arm_never_seen(noise=0.0, holes=0.0):
-    """The arm never covered the face; the robot says its arm is out: missed at once (it waited for
-    the arm for ever: can't tell)."""
+    """The arm never covered the face; the robot says its arm is out, the box stays there: after
+    STALE_ARM_OUT_S (the stale-signal wait) the robot's word is taken and the result is missed.
+    Early frames must not decide (the wait guards against a stale status from the last pick)."""
     face, depth0, _, masks = target_face(FRONT_TARGET, noise, holes, with_masks=True)
     w = PickWatcher(face, depth0, masks[0])
     there = scene([FRONT_TARGET, beside(FRONT_TARGET), WALL], noise, holes, 1)
-    result, k = feed(w, [(there, 60)], arm_out_at=31)
-    return check("result", result == "missed" and k <= 31 + STEADY_FRAMES, f"{result} at frame {k} (arm out at 31)")
+    fps = 30
+    arm_out_at = 31
+    wait_frames = int(STALE_ARM_OUT_S * fps)
+    # within the wait: nothing decided yet
+    early, _ = feed(PickWatcher(face, depth0, masks[0]),
+                    [(there, arm_out_at + wait_frames - 2)], arm_out_at=arm_out_at)
+    result, k = feed(w, [(there, arm_out_at + wait_frames + STEADY_FRAMES + 5)], arm_out_at=arm_out_at)
+    ok = check("no early decision", early is None, f"{early} (expected None within the stale-signal wait)")
+    return ok & check("missed after the wait", result == "missed" and k <= arm_out_at + wait_frames + STEADY_FRAMES + 5,
+                      f"{result} at frame {k} (arm out at {arm_out_at}, wait {wait_frames})")
 
 
 @case
@@ -435,6 +444,63 @@ def arm_out_camera_moved(noise=0.0, holes=0.0):
     tilted = render(boxes, noise, holes, seed=3, floor=True, pitch=PITCH + 6)[0]
     result, _ = feed(PickWatcher(face, depth0, masks[0]), [(tilted, 30)], arm_out_at=1)
     return check("result", result == "camera_moved", f"{result}")
+
+
+# -- 26 Nov 2026: the stale "arm out" bug (four picks in a row called MISSED on the robot) ------
+
+@case
+def stale_arm_out_then_real_pick_picked(noise=0.0, holes=0.0):
+    """The robot's "arm out" from the last pick arrives in the first second of the next pick's
+    watcher (the arm hasn't moved for THIS pick yet): the watcher must NOT decide missed on the
+    stale signal, must wait, then catch the real arm reaching in from above -> picked."""
+    face, depth0, _, masks = target_face(FRONT_TARGET, noise, holes, with_masks=True)
+    rest = [beside(FRONT_TARGET), WALL]
+    w = PickWatcher(face, depth0, masks[0])
+    there = scene([FRONT_TARGET] + rest, noise, holes, 1)
+    arm = scene([FRONT_TARGET, ARM_FRONT] + rest, noise, holes, 2)
+    lifted = scene(carried(FRONT_TARGET) + rest, noise, holes, 4)
+    gone = scene(rest, noise, holes, 3)
+    frames = [(there, 280), (arm, 10), (lifted, 20), (gone, 400)]
+    result, k = feed(w, frames, arm_out_at=20)
+    ok = check("not decided on the stale signal", k > 50, f"decided at frame {k} (expected after the real arm)")
+    return ok & check("result", result == "picked", f"{result} at frame {k}")
+
+
+@case
+def stale_arm_out_during_still_scene_does_not_decide(noise=0.0, holes=0.0):
+    """Stale "arm out" arrives early in a new pick's watcher, the arm is still on its way and
+    the scene hasn't changed yet (box at its spot, arm not in view). The watcher must NOT
+    decide anything for at least MIN_ARM_WAIT_MIN_S seconds: deciding here was what called
+    4 picks in a row MISSED on the robot on 26 Nov 2026."""
+    face, depth0, _, masks = target_face(FRONT_TARGET, noise, holes, with_masks=True)
+    rest = [beside(FRONT_TARGET), WALL]
+    w = PickWatcher(face, depth0, masks[0])
+    there = scene([FRONT_TARGET] + rest, noise, holes, 1)
+    # feed 10 s of unchanged "there" after arm_out arrives at frame 5: no verdict before the real arm
+    result, k = feed(w, [(there, 5 + 10 * 30)], arm_out_at=5)
+    return check("not decided", result is None, f"{result} at frame {k} (expected None within the stale-signal wait)")
+
+
+@case
+def stacked_box_behind_fills_view_gripper_overrides(noise=0.0, holes=0.0):
+    """Front box picked, an identical box RIGHT behind fills the view at the same depth (so the
+    face still reads as there, and the camera alone would call MISSED). The robot's gripper
+    sensor says 'held' -> the pick_loop takes that as PICKED. Checked at the loop level: the
+    camera's verdict is "missed" / "moved" / "dropped"; holding=True overrides to "picked"."""
+    # mirror of the override in pick_loop.py (search for "stacked box"):
+    def override(outcome, holding):
+        if holding is True and outcome in ("dropped", "missed", "moved"):
+            return "picked"
+        if holding is False and outcome == "picked":
+            return "dropped"
+        return outcome
+    ok = check("missed + held -> picked", override("missed", True) == "picked", override("missed", True))
+    ok &= check("moved + held -> picked", override("moved", True) == "picked", override("moved", True))
+    ok &= check("dropped + held -> picked", override("dropped", True) == "picked", override("dropped", True))
+    ok &= check("picked + empty -> dropped", override("picked", False) == "dropped", override("picked", False))
+    ok &= check("missed + empty unchanged", override("missed", False) == "missed", override("missed", False))
+    ok &= check("missed + unknown unchanged", override("missed", None) == "missed", override("missed", None))
+    return ok
 
 
 def main():

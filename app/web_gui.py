@@ -816,14 +816,29 @@ class WebStack(pick_stack.PickStack):
 
     # -- a click on the picture ------------------------------------------------------
 
-    def click(self, x, y):
-        """x, y in 0..1 of the picture shown."""
-        if not self.click_only and not self.anchor_mode:
-            return False, 'the box model picks the point: DETECT BOX (--click to pick points)'
+    def click(self, x, y, approach=None, arm=None):
+        """x, y in 0..1 of the picture shown. approach / arm (the Advanced tab's CLICK TO
+        MOVE, 2026-11-24): this point, FRONT or TOP, by that arm -- whatever the box model
+        would say; checked first, MOVE goes (as a typed target)."""
+        advanced = approach is not None or arm is not None
+        if not self.click_only and not self.anchor_mode and not advanced:
+            return False, 'the box model picks the point: DETECT BOX (or Click to move, Advanced tab)'
         if self.teaching or self.calibrating or self.calib_view is not None:
             return False, 'not now: finish the step in progress'
         if self.busy:
             return False, 'busy'
+        if advanced:
+            approach = str(approach or 'front').lower()
+            arm = str(arm or TOOL_ARM.get(self.pick_tool, 'left')).lower()
+            if approach not in ('front', 'top'):
+                return False, 'front or top?'
+            if arm not in ('left', 'right'):
+                return False, 'left or right arm?'
+            # the arm chooses the gripper (left: vacuum, right: fingers), as a typed target
+            self.set_tool_mode(next(t for t, a in TOOL_ARM.items() if a == arm))
+            self.top_down = approach == 'top'
+            self.model_pick = None
+            self.say(f'click to move: a {approach.upper()} pick by the {arm} arm')
         self.picker_shown = None                         # a point of your own now
         self.retry = None
         self.check_shown = False
@@ -847,7 +862,7 @@ class WebStack(pick_stack.PickStack):
 
         # live: a fresh capture (arms to pre_pick first), then that point
         def job():
-            if self.mode != 'pick' and not self.ensure_pick_mode():
+            if not self.ensure_pick_mode():
                 return
             self.capture()
             if self.frame is None:
@@ -932,7 +947,7 @@ class WebStack(pick_stack.PickStack):
         is moved to get there), and before_check(), called once the box is
         chosen -- False: stop there, no reach check (the arm came into the
         picture while the picker looked)."""
-        if start_from is None and self.mode != 'pick' and not self.ensure_pick_mode():
+        if start_from is None and not self.ensure_pick_mode():
             return
         if not self.detect_client.wait_for_service(timeout_sec=3.0):
             self.say(f'no box model ({self.detect_client.srv_name}) - is box_model_node.py '
@@ -959,7 +974,10 @@ class WebStack(pick_stack.PickStack):
             return
         self.box = self.target = answer.target
         self._box_from_plan = False
+        self.take_target_pose(answer.target, asked)     # its pose, when given (2026-11-24)
+        box = self.target_box(answer.target)            # (as measured, before prepare_target)
         self.prepare_target(answer.target)              # the tool's arm, the box matched
+        self.carve_target(box)                          # the map without it (2026-11-24)
         self.target_pub.publish(answer.target)
         if self.picking_all is not None:
             self._remember_plan(self.picking_all)       # the boxes after this one (2026-11-18)
@@ -1037,7 +1055,7 @@ class WebStack(pick_stack.PickStack):
         self.picker_shown, self.check_shown = None, False
         self.node.pick_box = self.node.pick_face_mm = self.node.pick_normal = None
         self.node.pick_size = None                       # (prepare_target below clears it too)
-        if self.mode != 'pick' and not self.ensure_pick_mode():
+        if not self.ensure_pick_mode():
             return
         self.capture()
         if self.frame is None:
@@ -1496,6 +1514,11 @@ class WebStack(pick_stack.PickStack):
                     run.get('ref') is not None:
                 self._wait_arm_clear(arm)               # (back at pre_pick: out of view)
                 verified = self._combine_checks(verified, self._verified_by_depth(run['ref']))
+            elif self.last_contact is not None and (verified is None or verified[0] is not True):
+                cam = self._spot_verdict(self.last_contact, longest=0.0)   # (the touch's own)
+                if cam is not None:
+                    verified = cam if verified is None or verified[0] is None else \
+                        self._combine_checks(verified, cam)
         pick_stack.PickStack.finish_pick(self, arm, pick=mine['pick'], target=mine['target'],
                                          verified=verified, count=False)
         r = self.pick_result or {}
@@ -1862,11 +1885,29 @@ class WebStack(pick_stack.PickStack):
         if not self._camera_check_mode():
             if held is True:
                 return True, 'success', 'the cup weighed the box', None
-            if held is False:
-                return False, 'missed', 'the cup holds nothing (weighed)', None
+            # (2026-11-24) a weighing of "nothing" is never a miss by itself -- it read nothing
+            # with the box on the cup and the pick was made again and again ("make sure to not
+            # keep repeating the pick ... based on weight"): the camera decides
         if mine.get('from_plan') and self._camera_check_mode():
             # (the picker's check is of its own target, another box)
             return None, 'no_check', 'no camera check for a box from the plan', None
+        return None
+
+    def _spot_verdict(self, contact, ahead=None, longest=6.0):
+        """The touch's camera check of the box's spot at pre_pick (touch.py, contact
+        ['spot_left']) as a pick verdict -- waited for while the touch is still on its way
+        back, at most `longest` s; None if it has none (it could not tell, or was off)."""
+        t0 = time.monotonic()
+        while contact is not None and 'spot_left' not in contact:
+            done = ahead is not None and ahead['done'].is_set()
+            if done or self.halted() or time.monotonic() - t0 > longest:
+                break
+            time.sleep(0.05)
+        seen = (contact or {}).get('spot_left')
+        if seen is True:
+            return True, 'success', 'the box left its spot (camera, the arm back at pre_pick)', None
+        if seen is False:
+            return False, 'missed', 'the box is still in its spot (camera, at pre_pick)', None
         return None
 
     def _combine_checks(self, weight, cam):
@@ -1885,7 +1926,10 @@ class WebStack(pick_stack.PickStack):
                      f'- have a look ({cam[2]})', True)
             return True, 'success', text + ' - DISAGREE', None
         if weight[0] is False and cam[0] is True:
-            return False, 'dropped', text + ' (it left its spot: knocked or dropped)', None
+            # (2026-11-23) the weighing misses light (empty) boxes and FRONT-picked ones still
+            # resting on the box below: the camera's "gone" counts -- a box that fell on the
+            # way is found again by the next look
+            return True, 'success', text + ' (the cup weighed nothing: a light box)', None
         return weight[0], weight[1], text, None
 
     def _camera_check_mode(self):
@@ -1930,15 +1974,25 @@ class WebStack(pick_stack.PickStack):
                 self.say('PICK ALL: the arm is out of the picture - checking this pick and '
                          'finding the next box while it drops')
             contact = self.last_contact                  # this pick's (set at the press)
-            holding = {True: 'held', False: 'empty'}.get((contact or {}).get('held'), '')
+            holding = {True: 'held'}.get((contact or {}).get('held'), '')   # ("empty": never, 11-24)
             by_weight = self._verified_by_weight(contact, mine)
             if contact is None:
                 # never touched: not taken -- no camera check for it (2026-11-17: 49 s
                 # of "waiting for the arm" on a box never touched, 2026-11-16 17:39:55)
                 verified = (False, 'no_contact', 'the arm never touched the box', None)
             elif self._camera_check_mode() or run.get('ref') is None:
-                verified = by_weight if by_weight is not None else \
-                    self._out_of_view(ahead, lambda: self.verify_pick(holding, wait=0.0))
+                if by_weight is not None and (by_weight[0] is True or by_weight[1] == 'no_check'):
+                    verified = by_weight
+                else:
+                    # a weighing of "nothing" is asked of the camera too (2026-11-23: empty
+                    # boxes weigh under --held-min-g) -- the touch's own look at the box's spot
+                    # at pre_pick first (made already: no wait); the picker's slower check only
+                    # without it (11:57:02-11:58:05: a minute, "the arm came into the picture")
+                    cam = self._spot_verdict(contact, ahead)
+                    if cam is None:
+                        cam = self._out_of_view(ahead, lambda: self.verify_pick(holding, wait=0.0))
+                    verified = cam if by_weight is None or by_weight[0] is None else \
+                        self._combine_checks(by_weight, cam)
             else:
                 # (2026-11-18) the camera's pick check on every pick, with the cup's
                 # weight: the box's spot in one depth frame, the arm out of the picture
@@ -1955,8 +2009,9 @@ class WebStack(pick_stack.PickStack):
             if contact is None:
                 picked, outcome = False, 'no_contact'
             elif outcome == 'no_check':
+                # (the weighing alone does not undo a press that got to the box, 2026-11-24)
                 felt = bool(contact.get('felt')) and 'STOPPED' not in contact.get('how', '')
-                picked = felt and contact.get('held') is not False
+                picked = felt
             fate = self._box_fate(mine, picked, outcome, contact is not None, run, given_up,
                                   tried, gone=gone,
                                   held=(contact or {}).get('held') is True)
@@ -2673,7 +2728,7 @@ def make_app(stack):
         x, y = float(body.get('x', -1)), float(body.get('y', -1))
         if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
             return JSONResponse({'ok': False, 'message': 'outside the picture'})
-        ok, message = stack.click(x, y)
+        ok, message = stack.click(x, y, body.get('approach'), body.get('arm'))
         return JSONResponse({'ok': ok, 'message': message})
 
     @app.post('/api/action')

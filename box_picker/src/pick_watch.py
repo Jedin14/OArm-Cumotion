@@ -44,6 +44,12 @@ edge -> moved; gone -> the view as above, where lost depth or a small change at 
 no longer taken for the arm; most of the view changed -> camera_moved (can't tell). It still
 waits while something reaches in from the edge (the arm after all) or a surface as big as a
 box stays at the edge: then the caller says it can't tell, and why (status, detail).
+A guard against a stale "arm out" (26 Nov 2026): when it arrives before the camera has
+seen the arm, the watcher keeps running the normal flow (waiting for the arm) for
+STALE_ARM_OUT_S -- the previous pick's status can land on the next pick's watcher a second
+or two after a fast "picked", and without this the next pick was called "missed" in ~3 s
+with the arm never seen. If the arm then appears, it is caught as usual; else after the
+wait, the robot's word is taken.
 
 Every frame is kept in `trace` (shares on the face, the state, the change at the picture's
 edge, ...) and every change of status in `timeline`, to see afterwards why a pick took
@@ -111,6 +117,9 @@ SETTLE_FRAMES = int(SETTLE_S * NOMINAL_FPS)  # (the same in frames at 30 fps)
                        # ... but not while a surface as big as a box stays at the picture's edge (18 Nov 2026:
                        # a hand holding the box in view was read as picked when the time ran out)
 CAMERA_MOVED_FRAC = 0.25  # (arm out) this share of the view nearer or further than before = the camera moved
+STALE_ARM_OUT_S = 15.0    # the robot said "arm out" but the arm hasn't been seen: wait this long
+                          # for the real arm motion before taking the robot's word (guards against a
+                          # stale status from the last pick arriving on the next pick's watcher)
 TRACE_LEN = 3000       # frames kept in `trace` (over 3 minutes at 15 fps)
 BANNER_S = 2.0         # seconds a result stays on the picture
 RESULT_COLORS = {"picked": (0, 170, 0), "missed": (0, 0, 220), "moved": (0, 140, 255),
@@ -319,7 +328,9 @@ class PickWatcher:
         self.view_edge = False         # the arm (or a hand) is in view
         self.drop = None               # where a new surface stands (bool, view pixels), while one is seen
         self.info = {}                 # the last whole-view comparison (view_change()'s info)
-        self.arm_out = False           # the robot says its arm is out of the view
+        self.arm_out = False           # the robot says its arm is out of the view (taken by this watcher)
+        self.arm_out_asked = False     # ... was ever asked (so the deferred guard runs once per watcher)
+        self.arm_out_asked_at = None   # ... when (self.t), to time out the stale-signal wait
         self.view_moved = 0            # frames in a row with most of the view changed (arm out)
         self.n, self.t0, self.t, self.since = 0, None, 0.0, 0.0   # frames; time of the first, s; s since; state began
         self.provisional = []          # (s, result) decided but reopened: the robot was not done yet
@@ -341,19 +352,40 @@ class PickWatcher:
         self.t = t - self.t0
         if self.base is None:
             self._baseline(intr)
-        if arm_out and not self.arm_out:
-            self.arm_out = True
-            self.state, self.clear, self.still, self.view_moved = None, 0, 0, 0   # decide on frames from now on
-            self.note("the robot says its arm is out of view: deciding on what is seen now")
+        if arm_out and not self.arm_out_asked:
+            self.arm_out_asked, self.arm_out_asked_at = True, self.t
+            self.note("the robot says its arm is out of view")
         shares = face_shares(self.pixels, self.normal, self.centroid, depth_m, intr, self.gone_m)
         state = out_state(shares) if self.arm_out else frame_state(shares)
         self.shares, self.shift = shares, shares["shift"]
         if state != self.state:
             self.state, self.count, self.since = state, 0, self.t
         self.count += 1
+        # Take the robot's "arm out" word (switch to _decide_out) only when the camera is caught up:
+        #   - the arm has been seen in view since the pick started (normal flow set arm_seen); or
+        #   - the box is seen gone (clear positive signal, even without seeing the arm); or
+        #   - the box has left its spot (_settle already runs); or
+        #   - the stale-signal wait is over (STALE_ARM_OUT_S): take the robot's word anyway.
+        # Else keep running the normal flow: the arm_out may be stale from the last pick (it arrives
+        # on the next pick's watcher a second or two after a fast "picked") and deciding here on it
+        # is what called 4 picks in a row MISSED on the robot on 26 Nov 2026.
+        if self.arm_out_asked and not self.arm_out:
+            stale_over = (self.t - self.arm_out_asked_at) >= STALE_ARM_OUT_S
+            if self.arm_seen or state == "gone" or self.left or stale_over:
+                self._enter_arm_out(stale_over and not (self.arm_seen or state == "gone" or self.left))
+                state = out_state(shares)
+                if state != self.state:
+                    self.state, self.count, self.since = state, 0, self.t
         result = self._step(depth_m, intr)
         self._record(result)
         return result
+
+    def _enter_arm_out(self, by_timeout=False):
+        """Switch to deciding on what the camera sees now (see _decide_out and _settle)."""
+        self.arm_out = True
+        self.state, self.clear, self.still, self.view_moved = None, 0, 0, 0
+        why = " (stale-signal wait is over)" if by_timeout else ""
+        self.note(f"taking the robot's 'arm out' word: deciding on what is seen now{why}")
 
     def _baseline(self, intr):
         """The face before the pick: its shares, and only its pixels on its plane from now on (a
@@ -514,7 +546,11 @@ class PickWatcher:
             return "arm out (the robot says): checking the box"
         if self.state == "blocked" and self.count >= STEADY_FRAMES:
             return "arm in view"
-        return "arm gone, checking" if self.arm_seen else "waiting for the arm"
+        if self.arm_seen:
+            return "arm gone, checking"
+        if self.arm_out_asked:
+            return "robot said 'arm out' but no arm seen yet: waiting (likely a stale signal from the last pick)"
+        return "waiting for the arm"
 
     @property
     def detail(self):

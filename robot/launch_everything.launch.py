@@ -1,4 +1,5 @@
 import os
+import sys
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (IncludeLaunchDescription, DeclareLaunchArgument, ExecuteProcess, GroupAction,
@@ -75,14 +76,32 @@ def lidar_nodes(context):
     nodes.append(ExecuteProcess(
         cmd=['python3', '/workspaces/isaac_ros-dev/robot/lidar_bridge.py', '--ros-args',
              '-p', 'in_topic:=/l2/cloud', '-p', 'imu_topic:=/l2/imu',
-             '-p', f"mount_xyz:=[{f('lidar_x', -0.0416)}, {f('lidar_y', -0.0388)}, {f('lidar_z', 0.9121)}]",
+             '-p', f"mount_xyz:=[{f('lidar_x', -0.0416)}, {f('lidar_y', -0.0388)}, {f('lidar_z', 0.9021)}]",
              '-p', f"mount_rpy_deg:=[{f('lidar_roll', 3.21)}, {f('lidar_pitch', 117.66)}, {f('lidar_yaw', -0.11)}]",
-             '-p', f"mount_spin_deg:={f('lidar_spin', 161.30)}",
+             '-p', f"mount_spin_deg:={f('lidar_spin', 206.30)}",
              '-p', f"tilt_from_imu:={'false' if cfg.get('lidar_tilt', 'measured') != 'imu' else 'true'}",
              '-p', f"octomap_live:={'false' if cfg.get('octomap', 'live') == 'static' else 'true'}"],
         output='screen', additional_env={'PYTHONUNBUFFERED': '1'}, name='lidar_bridge',
         respawn=True, respawn_delay=2.0))
     return nodes
+
+
+def can_up(context):
+    """The right / left CAN interfaces up as CAN-FD 1 M / 5 M (robot/can_setup.py), unless
+    use_fake_hardware. Runs before the next actions are started."""
+    cfg = context.launch_configurations
+    if cfg.get('use_fake_hardware', 'false').strip().lower() in ('true', '1', 'yes'):
+        return []
+    sys.path.insert(0, '/workspaces/isaac_ros-dev/robot')
+    try:
+        import can_setup
+        if not can_setup.ensure_can([cfg.get('right_can_interface', 'can0'),
+                                     cfg.get('left_can_interface', 'can1')]):
+            print('[launch_everything] the CAN buses are not all up: the arms\' hardware will '
+                  'fail to start until they are (see [can] above)')
+    except Exception as exc:                        # noqa: BLE001 - never stop the launch for it
+        print(f'[launch_everything] CAN setup: {exc}')
+    return []
 
 
 def generate_launch_description():
@@ -159,9 +178,16 @@ def generate_launch_description():
         # 2026-11-16T17:20: set by hand with robot/sensor_align.py (live; 8.0 mm / 0.00 deg from the values before).
         # 2026-11-18T16:20: set by hand with robot/sensor_align.py (live; 50.1 mm / 3.50 deg from the values before).
         # 2026-11-18T17:29: set by hand with robot/sensor_align.py (live; 98.0 mm / 0.00 deg from the values before).
+        # 2026-11-23T10:49: set by hand with robot/sensor_align.py (live; 10.0 mm / 0.00 deg from the values before).
+        # 2026-11-23T10:54: set by hand with robot/sensor_align.py (live; 10.0 mm / 0.00 deg from the values before).
+        # 2026-11-23T11:14: set by hand with robot/sensor_align.py (live; 10.0 mm / 0.00 deg from the values before).
+        # 2026-11-23T11:21: set by hand with robot/sensor_align.py (live; 20.0 mm / 0.00 deg from the values before).
+        # 2026-11-24 18:30: the user: rotate the L2's cloud 45 deg left about its own blue axis (the
+        # dome); the drawn L2 / housing stay. lidar_spin 161.30 -> 206.30 (116.30 first: the user said
+        # the other way). Back: lidar_spin 161.30 (old_version/calibration_backups/*.before_lidarspin45_20261124-182516).
         DeclareLaunchArgument('lidar_x', default_value='-0.0416'),
         DeclareLaunchArgument('lidar_y', default_value='-0.0388'),
-        DeclareLaunchArgument('lidar_z', default_value='0.9121'),
+        DeclareLaunchArgument('lidar_z', default_value='0.9021'),
         DeclareLaunchArgument('lidar_roll', default_value='3.21'),
         DeclareLaunchArgument('lidar_pitch', default_value='117.66',
                               description='deg, + = its top (the dome, blue) tipped forward from upright: '
@@ -169,7 +195,7 @@ def generate_launch_description():
         DeclareLaunchArgument('lidar_yaw', default_value='-0.11',
                               description='deg, its X turned left of straight ahead (about the '
                                           "robot's vertical; which side of it faces where: lidar_spin)"),
-        DeclareLaunchArgument('lidar_spin', default_value='161.30',
+        DeclareLaunchArgument('lidar_spin', default_value='206.30',
                               description='deg, then turned about its own Z (blue in RViz, the dome '
                                           'axis): which side faces where (with pitch ~120: 180 = red up-forward; '
                                           'less = red turned to the left)'),
@@ -334,6 +360,10 @@ def generate_launch_description():
                               description="deg: how far the robot's frame leans against gravity (the "
                                           "'level' frame RViz looks in; see below)"),
         DeclareLaunchArgument('level_roll', default_value='0.0'),
+        # the arms' CAN-FD buses up first, before ros2_control opens them (robot/can_setup.py,
+        # 2026-11-24): `sudo -n ip link set canX ...` -- needs the one-time sudoers rule
+        # robot/sudoers-openarm-can; without it, it says so and what to run by hand
+        OpaqueFunction(function=can_up),
         demo_launch,
         cumotion_node,
         # the boot walk waits for the LiDAR and a filled octomap before anything moves
@@ -371,6 +401,19 @@ def generate_launch_description():
     # (the old 4d:=true TF bridge, robot_tf_bringup, is not started any more: it hung
     # unilidar_lidar 25 cm in front of base_link, which Unitree's stock L2 driver also parents)
     launch_nodes.append(OpaqueFunction(function=lidar_nodes))
+    # the D455 sending nothing: reset it (robot/camera_watchdog.py, 2026-11-24)
+    launch_nodes.append(DeclareLaunchArgument(
+        'camera_reset', default_value='true',
+        description='true: the D455 is reset at every start (clears a stuck USB state)'))
+    launch_nodes.append(DeclareLaunchArgument(
+        'camera_watchdog', default_value='on',
+        description='on: no camera picture for 20 s -> the D455 is reset (up to 5 times)'))
+    launch_nodes.append(ExecuteProcess(
+        cmd=['python3', '/workspaces/isaac_ros-dev/robot/camera_watchdog.py'],
+        output='screen', additional_env={'PYTHONUNBUFFERED': '1'}, name='camera_watchdog',
+        respawn=True, respawn_delay=2.0,
+        condition=UnlessCondition(PythonExpression(
+            ["'", LaunchConfiguration('camera_watchdog'), "'.strip().lower() in ('off', 'false', '0', 'none')"]))))
     # the see-through guard round the D455 (robot/camera_guard.py; camera_guard:=off: none)
     launch_nodes.append(DeclareLaunchArgument(
         'camera_guard', default_value='on',
@@ -444,6 +487,11 @@ def generate_launch_description():
             'enable_accel': LaunchConfiguration('accel'),
             'enable_gyro': LaunchConfiguration('gyro'),
             'unite_imu_method': '2',                 # /camera/camera/imu (needs both)
+            # reset the D455 at every start (2026-11-24 20:02: back on the USB after a knocked
+            # cable, it stopped at "Error starting device: depth_module.enable_auto_exposure"
+            # -- a failed USB control call -- and sent nothing). A few seconds longer to start.
+            # Pictures stopping later: robot/camera_watchdog.py resets it.
+            'initial_reset': LaunchConfiguration('camera_reset'),
         }
 
         realsense_node_live = IncludeLaunchDescription(

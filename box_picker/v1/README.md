@@ -4,7 +4,7 @@ Picking boxes that are all the same size, stacked in a grid inside a carton (wid
 
 | Version | What it does | State |
 |---|---|---|
-| v1 | the pick order: fallen boxes first (by their top), then the front layer, top row first, left to right (by the front face), then the next layer back. The layers come from the box size the robot gives (no box size: no pick) | done, tested on the hand labels and live (18 Nov) |
+| v1 | the pick order: fallen boxes first, then the front layer, top row first, left to right, then the next layer back. Each box by its front if the suction cup fits on it, else by its top (24 Nov). The layers come from the box size the robot gives (no box size: no pick) | done, tested on the hand labels and live (18 Nov) |
 | v2 | carton check: pick only from the carton in front, leave out every box outside it | built; same scores on the hand labels, needs the new clips |
 | v3 | how the robot moves in and out (room around the box) | later |
 | v4 | choose the carton: the robot goes to a given carton and picks only inside it | later |
@@ -53,9 +53,11 @@ The camera's tilt matters too: with no accelerometer reading the picker takes th
 
    Leaning (damaged) boxes stay in the grid.
 3. **Order.**
-   - Fallen boxes first, each by its biggest face (usually the top): the highest first, then the nearest, then the leftmost.
-   - Then layer 1, top row first, each row left to right, by the front face.
+   - Fallen boxes first: the highest first, then the nearest, then the leftmost.
+   - Then layer 1, top row first, each row left to right.
    - Then layer 2, the same way.
+   - **Which face (24 Nov):** every box, fallen or not, by its **front** when the suction cup fits on it (both sides of the front at least the cup's diameter); else by its **top**. A front is quicker for the arm than coming from above. Before, a fallen box went by its bigger face, usually the top.
+   - A box with neither (front too small, no top seen) **can't be gripped**: no pick, the pick loop **waits and raises a flag** (the box marked red, "CAN'T GRIP"), and looks again every 3 s.
 
    Layers: a front more than half a box depth further back than the layer in front starts the next layer. A box standing on a box of a nearer layer with its middle over it (its front less than half a box depth behind that box's back) joins that layer, so it is picked before the box under it.
 
@@ -117,6 +119,23 @@ Later (v4): the robot goes to a given carton and picks only in it. For now it is
 - retries and flags.
 
 The target event carries the old fields (so the robot side needs no change) plus `fallen`, `cell` (layer, row, column), `box_size_mm` and the `next` 3 picks. The ORDER tab shows v1's order from the last look.
+
+### The suction cup, and the front's angle (24 Nov)
+
+- **The cup's diameter:** ADVANCED tab, **U**, type it in mm, Enter. It's kept in `v1/loop_settings.json` for the next start. The default is 15 mm; `--gripper MM` sets it for one run. (On the robot it comes from `/beast_arm/vacuum_size`.) No cup size: no pick.
+- **The front's angle:** a **front** pick also carries `normal` and `long` (the front's outward normal and long edge, camera coordinates) and `angles_deg` (roll, pitch, yaw), so the arm can set the cup flat on a front that is turned or leaning, as on a fallen box. Over the frames that agree, the median direction is taken: a small face's direction wobbles a few degrees from frame to frame. A **top** pick has none, as before: the arm comes straight down.
+- **The face's frame** (`v1/grip_pose.py`): x goes into the face (the way the cup moves in), y along its long edge (pointed left, else up), z = x × y. The angles are ROS's roll / pitch / yaw about a frame with x forward, y left, z up. On this PC that's the camera's view made level with its accelerometer; on the robot it's the world frame.
+
+| the face | roll | pitch | yaw |
+|---|---|---|---|
+| a front square to the camera | 0 | 0 | 0 |
+| a front the cup must reach heading 20° to the left | 0 | 0 | +20 |
+| a box standing on its end (long edge up) | ±90 | 0 | 0 |
+
+- **On the robot** the node publishes `/beast_arm/box_model/target_pose` for each front pick (not for a top): 6 numbers, `[x, y, z, roll, pitch, yaw]` (metres, degrees, world frame; `std_msgs/Float64MultiArray`). It reads the cup's diameter from `/beast_arm/vacuum_size` (`std_msgs/Int32`, mm, latched like the box size); none received: no pick.
+- **What to know:**
+  - The stack's fronts, which stand straight, read pitch +1° to +13° in the 24 Nov recordings, mostly about +5°, from the depth.
+  - A box lying flat shows a thin edge (about 16 mm) that depth doesn't find as a face, so it goes by its top whatever the cup size.
 
 ```bash
 cd "box_picking/v1"
