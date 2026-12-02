@@ -1,6 +1,7 @@
-# the USB PC's build, the generated FastDDS profile, the site's own addresses
+# the receiver build, the generated FastDDS profiles and target, each PC's own settings
 build/
 install/
 log/
 generated/
-two_pc.env
+robot.env
+brain.env

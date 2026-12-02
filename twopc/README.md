@@ -1,102 +1,101 @@
-# Two PCs: a main PC that thinks, a USB PC that only runs the hardware
+# Two PCs over Wi-Fi: the main PC thinks, the robot's PC (the receiver) runs the hardware
 
 The one-PC setup (`native/run_launch_everything.sh`) is unchanged and still works. This folder
 adds a second way to run the same robot:
 
-| | **Main PC** (beast, the GPU) | **USB PC** (next to the robot) |
+| | **Main PC** (the brain) | **Receiver** (the robot's PC; for now beast) |
 |---|---|---|
-| Plugged in | network only | both CAN adapters, the D455, the L2's serial adapter, the vacuum's ESP32 |
-| Runs | MoveIt, cuMotion, RViz, the TF (`robot_state_publisher`), the octomap gater, the LiDAR bridge, camera guard, height box, boot walk, **the web GUI and the box picker** | the motor driver (ros2_control + controllers), the camera driver + its watchdog, the L2 driver, the vacuum relay |
+| Plugged in | Wi-Fi only | both CAN adapters, the D455, the L2's serial adapter, the vacuum's ESP32 |
+| Runs | MoveIt, cuMotion, RViz, the TF, the octomap gater, the LiDAR bridge, camera guard, height box, boot walk, **the web GUI and the box picker** | the motor driver (ros2_control + controllers), the camera driver + watchdog, the L2 driver, the vacuum relay, **the beacon** |
 | Launch file | `robot/brain.launch.py` | `robot/io.launch.py` |
-| Start | `twopc/run_brain.sh`, then `native/run_web_gui.sh` | `twopc/run_io.sh` |
-| Needs | everything it has now | Ubuntu 22.04 + ROS 2 Humble (apt), no GPU; x86_64 or ARM (aarch64, e.g. a Jetson) |
+| Settings | `twopc/brain.env` | `twopc/robot.env` (its **ID**) |
+| Start | `twopc/run_brain.sh [ID]`, then `native/run_web_gui.sh` | `twopc/run_io.sh` |
 
-The USB PC decides nothing. It carries out what the main PC sends (trajectories, vacuum on/off,
-camera resets) and publishes what the hardware measures. The control loop itself (ros2_control's
-trajectory controller) runs on the USB PC, next to the CAN buses: a trajectory, once sent, is
-played out there, not streamed point by point over the network.
+The receiver decides nothing: it carries out what the main PC sends (trajectories, vacuum on/off,
+camera resets) and publishes what the hardware measures. A trajectory, once sent, is played out on
+the receiver (ros2_control next to the CAN buses), not streamed point by point over the Wi-Fi.
 
-## What crosses the network
+## How the main PC finds its robot, and why only that robot listens
 
-About 300 Mbit/s, almost all of it the camera: colour, aligned depth and depth, 640x480 at 15 fps.
-So **both PCs need wired gigabit Ethernet**; Wi-Fi or 100 Mbit will drop frames.
+- Every receiver has a **unique ID** (`ROBOT_ID` in its `twopc/robot.env`: beast is
+  `c60000001`) and keeps **UDP port 47600** open (`robot/robot_beacon.py`).
+- The main PC asks on that port "who is c60000001?" (`twopc/connect.sh c60000001`). **Only the
+  PC with that ID answers**, with its current Wi-Fi address (DHCP may change it: it is asked
+  again at every start), its ROS domain and what is running on it.
+- Every robot's ROS traffic is in **its own ROS domain** (`ROS_DOMAIN_ID` in its robot.env, one
+  per robot). The main PC joins that domain and talks only to that address. Another receiver on
+  the same Wi-Fi, in another domain, never receives a message meant for this one, even with the
+  same topic names.
+- `twopc/connect.sh --list` shows every robot that answers. Two PCs with the same ID, or two
+  robots sharing a domain, are reported as a PROBLEM.
 
-On the main PC, the box picker, the web GUI, click_to_move and the octomap all read the camera
-images. To avoid sending each of them its own copy, the USB PC publishes the two big images as
-`/io/camera/color/image_raw` and `/io/camera/aligned_depth_to_color/image_raw`, and
-`robot/net_relay.py` on the main PC republishes them under the usual `/camera/camera/...` names.
-One copy crosses the network and every program on the main PC finds the topics where it always
-did. (The relay's frame rates: `ros2 topic echo /net_relay/status`.)
+```
+ main PC                                   receiver c60000001 (beast)
+ connect.sh c60000001 --- UDP 47600 -----> beacon: "c60000001 = 10.71.172.110, domain 1"
+ brain.launch.py <==== ROS, domain 1, only 10.71.172.110 ====> io.launch.py
+                                           receiver c60000002 (domain 2): hears nothing of it
+```
+
+## What crosses the Wi-Fi
+
+About **25-30 Mbit/s**, almost all of it the camera. Over Wi-Fi the receiver compresses the
+pictures (`robot/net_image.py pack`) and the main PC unpacks them (`... unpack`) under the usual
+`/camera/camera/...` names, so the box picker, the GUI and the octomap need no change:
+- colour: JPEG, quality 95: ~80 KB a frame instead of 900 KB;
+- depth: PNG, **lossless**: ~80 KB instead of 600 KB, every millimetre as measured;
+- the depth that only feeds the octomap: at most 6 frames a second.
+
+The receiver only compresses while the main PC asks for the pictures. With a gigabit cable
+instead, set `LINK=wired` in brain.env: raw pictures (~300 Mbit/s), no compression.
+
+Devices on ROS domain 0, such as the height sensor `/c60000004/vertical_distance`, are brought into
+the robot's domain by `robot/domain_bridge.py` on the receiver (`BRIDGE_TOPICS` in robot.env).
 
 ## One-time setup
 
-**1. Network.** Either:
-- **Same office network:** plug both PCs in by cable and use their wired addresses (ask for
-  fixed/reserved addresses so they don't change).
-- **Direct cable (best):** a second Ethernet port on beast (or a USB 3 gigabit adapter), a cable
-  to the USB PC, and fixed addresses on both ends, for example:
-  ```bash
-  # on beast (the interface name of the second port, see `ip -br link`)
-  sudo nmcli con add type ethernet ifname enx001122334455 con-name robot-link ipv4.method manual ipv4.addresses 192.168.77.1/24
-  # on the USB PC
-  sudo nmcli con add type ethernet ifname eth0 con-name robot-link ipv4.method manual ipv4.addresses 192.168.77.2/24
-  ```
-  Then set `BRAIN_ALSO` in two_pc.env to beast's office address if the laptop should still see
-  the topics.
-
-**2. The settings file** (on the main PC):
-```bash
-cp twopc/two_pc.env.example twopc/two_pc.env      # then fill in BRAIN_IP, IO_IP, IO_SSH, IO_WS
-```
-While this file exists, **everything that sources `native/setup.bash` on the main PC joins the
-USB PC** (the web GUI, the box model, sensor_align, `ros2` in a terminal). It only uses the wired
-address, never beast's Wi-Fi.
-
-**3. The main PC** (beast), once: network buffers + serve its clock to the USB PC:
+**Each PC that runs ROS** (beast, the main PC), once: the network buffers (sudo):
 ```bash
 twopc/setup_brain_pc.sh
 ```
 
-**4. ssh from the main PC to the USB PC** without a password (for syncing and checks):
+**The receiver** (for now beast):
 ```bash
-ssh-keygen -t ed25519        # only if ~/.ssh/id_ed25519 doesn't exist yet
-ssh-copy-id mr@192.168.77.2  # your IO_SSH
+cp twopc/robot.env.example twopc/robot.env     # ROBOT_ID=c60000001, ROS_DOMAIN_ID=1, NET_IFACE=wlo1
 ```
 
-**5. The USB PC**: copy the files over, then set it up and build:
+**The main PC**: the same workspace with the native env (MoveIt, cuMotion: it needs the GPU), then:
 ```bash
-twopc/sync_to_io.sh --no-build                     # on the main PC
-# then on the USB PC:
-~/workspaces/isaac_ros-dev/twopc/setup_io_pc.sh    # packages, CAN without password, serial
-                                                   # ports, RealSense udev, buffers, clock, build
+cp twopc/brain.env.example twopc/brain.env     # ROBOT_ID to drive, NET_IFACE (its Wi-Fi)
 ```
-Log out and in on the USB PC afterwards (the serial-port group), and replug the D455.
+
+A dedicated receiver PC later (not beast: Ubuntu 22.04 + ROS 2 Humble, no GPU, x86_64 or ARM):
+from the PC with the workspace, `twopc/sync_to_io.sh user@its-address`, then on it
+`twopc/setup_io_pc.sh` (packages, CAN without password, serial ports, RealSense udev, buffers,
+build) and its own `twopc/robot.env` with a **new ID and domain**.
 
 ## Every day
 
 ```bash
-twopc/run_io.sh          # 1. USB PC (motors enable here, the L2 spins up ~25 s)
-twopc/run_brain.sh       # 2. main PC (MoveIt, cuMotion, the boot walk once the world is seen)
-native/run_web_gui.sh    # 3. main PC, as always
-twopc/check.sh           #    either PC, whenever something looks off
+twopc/run_io.sh                # 1. receiver: motors enable here, the L2 spins up (~25 s)
+twopc/run_brain.sh c60000001   # 2. main PC: finds the robot, connects, MoveIt + cuMotion + boot walk
+native/run_web_gui.sh          # 3. main PC, as always (it joins the same robot)
+twopc/check.sh                 #    either PC: beacon, clocks, buffers, nodes, frame rates
 ```
-The same options as before go on the end, e.g. `twopc/run_io.sh lidar:=off` together with
-`twopc/run_brain.sh lidar:=off`.
+The same options as before go on the end: `twopc/run_io.sh lidar:=off` with
+`twopc/run_brain.sh c60000001 lidar:=off`.
 
-## After changing something on the main PC
+**Connected** means `twopc/generated/target.env` exists on the main PC: every new terminal or tool
+there that sources `native/setup.bash` then drives that robot. `twopc/connect.sh --off`
+disconnects (back to ROS on that PC only). Do that before using the one-PC
+`run_launch_everything.sh` on a PC that was connected.
 
-The calibration tools, the URDF, the motors' gains files and the motor driver are edited on the main
-PC, but the motor driver reads them on the USB PC. After any of those:
-```bash
-twopc/sync_to_io.sh       # copies only what the USB PC needs, rebuilds there
-```
-then restart `twopc/run_io.sh`. Camera and LiDAR mount calibrations (sensor_align, camera
-calibration) take effect on the main PC as before: restart `twopc/run_brain.sh`.
+## After changing something
 
-## Back to one PC
-
-Rename `twopc/two_pc.env` (e.g. to `two_pc.env.off`), plug the USB devices back into beast, and
-use `native/run_launch_everything.sh` as before.
+The calibration tools, the URDF, the motors' gains files and the motor driver are read by the
+receiver. While beast is both the PC you edit on and the receiver, nothing to do: restart
+`twopc/run_io.sh`. With a dedicated receiver: `twopc/sync_to_io.sh user@its-address`, then restart
+`twopc/run_io.sh` there. Camera and LiDAR mount calibrations take effect on the main PC: restart
+`twopc/run_brain.sh`.
 
 ## What the two-PC launch files leave out
 
@@ -106,15 +105,16 @@ Compared with `launch_everything.launch.py`:
   back). OMPL stays because the app and the boot walk use it;
 - the calibration history comments. The LiDAR mount is read from `launch_everything.launch.py`
   (where `robot/sensor_align.py` writes it), so both setups always use the same values;
-- the cuMotion `PYTHONPATH` override is passed to cuMotion only, instead of every process the
-  launch starts.
+- the cuMotion `PYTHONPATH` override is passed to cuMotion only.
 
 ## Troubleshooting
 
 | What you see | Look at |
 |---|---|
-| `check.sh`: MISSING nodes from the other PC | both PCs on the same `ROS_DOMAIN_ID`; firewall (`sudo ufw status`: allow the other PC's address); the cable |
-| camera SLOW / few frames on the main PC | `check.sh` socket buffers (setup scripts), gigabit link, nothing else heavy on the cable |
-| MoveIt: "didn't receive robot state with recent timestamp" | the clocks: `check.sh` clock line, `chronyc sources` on the USB PC |
-| arms don't come up on the USB PC | `twopc/run_io.sh` terminal: `[can]` lines (sudoers rule from setup_io_pc.sh), the controller spawner |
-| URDF/gains change has no effect | `twopc/sync_to_io.sh`, then restart `twopc/run_io.sh` |
+| `connect.sh`: no robot answered | `twopc/run_io.sh` running there? same network? `twopc/connect.sh --scan` (Wi-Fi that drops broadcasts); firewall: UDP 47600 and ROS's ports (7400-7600) open between the PCs |
+| connected, but `check.sh` shows MISSING nodes | the Wi-Fi isolates clients (guest networks do): use a network where the PCs can reach each other (`ping`) |
+| camera SLOW on the main PC | `check.sh`: socket buffers (setup_brain_pc.sh), Wi-Fi signal / bitrate; `ros2 topic echo /net_image_unpack/status` |
+| MoveIt: "didn't receive robot state with recent timestamp" | the clocks: `check.sh` clock line; both PCs on network time (`timedatectl`) |
+| the robot's address changed (DHCP) | restart `twopc/run_brain.sh` (it asks the beacon again), or `twopc/connect.sh` and new terminals |
+| arms don't come up on the receiver | `twopc/run_io.sh` terminal: `[can]` lines, the controller spawner |
+| height box ignores the sensor | `BRIDGE_TOPICS` in robot.env; the `domain_bridge` lines in the run_io.sh terminal |

@@ -206,13 +206,15 @@ if [[ "${ISAAC_NATIVE_USE_UDP_PROFILE:-0}" == "1" ]]; then
 fi
 
 # --- 5b. two PCs (2026-12-02, twopc/README.md) -------------------------------
-# With twopc/two_pc.env present, ROS here also talks to the USB PC (the arms' CAN, the camera,
-# the LiDAR, the vacuum): its domain, its wired address only, the camera-sized buffers. Every
-# tool that sources this file (the web GUI, the box model, sensor_align, ros2 in a terminal)
-# then joins it. No two_pc.env: nothing changes.
-if [[ -f "${_WS_DIR}/twopc/two_pc.env" ]]; then
+# Once this PC is connected to a robot's receiver PC (twopc/connect.sh <ID> wrote
+# twopc/generated/target.env), ROS here talks to that robot only: its ROS domain, its address,
+# over NET_IFACE. Every tool that sources this file (the web GUI, the box model, sensor_align,
+# ros2 in a terminal) then joins it. Not connected (twopc/connect.sh --off): nothing changes.
+if [[ -f "${_WS_DIR}/twopc/generated/target.env" ]]; then
+    export TWO_PC_ROLE=brain
     # shellcheck disable=SC1091
-    source "${_WS_DIR}/twopc/env.sh"
+    source "${_WS_DIR}/twopc/env.sh" \
+        || echo "two-pc: not joined to the robot (see above): ROS stays on this PC" >&2
 fi
 
 # --- 6. container path compatibility ---------------------------------------

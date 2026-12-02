@@ -1,20 +1,23 @@
-"""THE USB / CAN PC of the two-PC setup (twopc/README.md): only the hardware.
+"""THE RECEIVER of the two-PC setup (twopc/README.md): the robot's PC, only the hardware.
 
   the arms      CAN-FD up (robot/can_setup.py), ros2_control (the motor driver) + its controllers
   the camera    the D455 (realsense2_camera) + robot/camera_watchdog.py
   the LiDAR     the Unitree L2's driver (4D_lidar's l2_driver)
   the vacuum    app/vacuum_bridge.py (the ESP32's relay)
+  the beacon    robot/robot_beacon.py: UDP 47600, answers "who is <ROBOT_ID>?" so the main PC
+                finds this PC; this robot's ROS traffic is in its own domain (ROS_DOMAIN_ID)
+  domain 0      robot/domain_bridge.py: BRIDGE_TOPICS (the height sensor) from domain 0 into it
 
 It plans nothing, sees nothing and decides nothing: the main PC (robot/brain.launch.py) sends the
 trajectories, the vacuum on/off and the camera resets; this PC carries them out and publishes what
 the hardware measures.
 
-The camera's two big pictures go out under /io/camera/... and the main PC's robot/net_relay.py
-puts them back under /camera/camera/... there: one copy over the network, however many programs
-on the main PC look at them. Its depth goes out as /camera/camera/depth/image_rect_raw_in (the
-octomap gater's or the relay's input on the main PC).
+The camera's three big pictures go out raw under /io/camera/... (a cable: the main PC's
+robot/net_relay.py takes them) and compressed under /io/camera/.../compressed (Wi-Fi:
+robot/net_image.py packs them here, only while the main PC asks, and unpacks them there). Either
+way the main PC's programs find them under the usual /camera/camera/... names.
 
-    twopc/run_io.sh                                  # on this PC
+    twopc/run_io.sh                                  # on this PC (twopc/robot.env)
     twopc/run_io.sh lidar:=off vacuum:=false         # without them
     twopc/run_io.sh fake:=true camera:=false lidar:=off vacuum:=false   # no hardware at all
 """
@@ -36,12 +39,17 @@ import bringup_common as common          # noqa: E402
 WS = common.WS
 PY_ENV = {'PYTHONUNBUFFERED': '1'}
 
-# the camera topics that cross the network once (robot/net_relay.py on the main PC puts them back)
+# the camera's big pictures, renamed so nothing on the main PC pulls them raw by accident: the
+# main PC takes them through robot/net_relay.py (cable) or robot/net_image.py (Wi-Fi)
 CAMERA_REMAPS = [
     ('/camera/camera/color/image_raw', '/io/camera/color/image_raw'),
     ('/camera/camera/aligned_depth_to_color/image_raw', '/io/camera/aligned_depth_to_color/image_raw'),
-    ('/camera/camera/depth/image_rect_raw', '/camera/camera/depth/image_rect_raw_in'),
+    ('/camera/camera/depth/image_rect_raw', '/io/camera/depth/image_rect_raw'),
 ]
+# compressed for Wi-Fi, IN=OUT@most frames a second (depth only feeds the octomap: 6 is plenty)
+PACK = ['/io/camera/color/image_raw=/io/camera/color/compressed@15',
+        '/io/camera/aligned_depth_to_color/image_raw=/io/camera/aligned_depth_to_color/compressed@15',
+        '/io/camera/depth/image_rect_raw=/io/camera/depth/compressed@6']
 
 
 def imu_readable(sensor):
@@ -113,6 +121,34 @@ def lidar(context):
                            respawn=True, respawn_delay=5.0, sigterm_timeout='15')]
 
 
+def network(context):
+    """The beacon (so the main PC finds this robot) and the domain-0 bridge, from twopc/robot.env
+    (env.sh exports it; run_io.sh sources that)."""
+    env = os.environ.get
+    rid, domain = env('ROBOT_ID', ''), env('ROS_DOMAIN_ID', '0')
+    if not rid:
+        print('[io] no ROBOT_ID (twopc/robot.env, sourced by twopc/run_io.sh): no beacon, the main '
+              'PC will not find this robot')
+        return []
+    nodes = [ExecuteProcess(
+        cmd=['python3', os.path.join(WS, 'robot', 'robot_beacon.py'), '--id', rid,
+             '--domain', domain, '--iface', env('NET_IFACE', 'wlo1'),
+             '--port', env('BEACON_PORT', '47600')],
+        output='screen', additional_env=PY_ENV, name='robot_beacon', respawn=True, respawn_delay=2.0)]
+    topics = env('BRIDGE_TOPICS', '').split()
+    if topics and domain != '0':
+        bridge_env = dict(PY_ENV)
+        profile = os.path.join(WS, 'twopc', 'generated', 'fastdds_io_bridge.xml')
+        if os.path.exists(profile):
+            bridge_env['FASTRTPS_DEFAULT_PROFILES_FILE'] = profile
+        nodes.append(ExecuteProcess(
+            cmd=['python3', os.path.join(WS, 'robot', 'domain_bridge.py'), '--from', '0',
+                 '--to', domain] + topics,
+            output='screen', additional_env=bridge_env, name='domain_bridge',
+            respawn=True, respawn_delay=2.0))
+    return nodes
+
+
 def generate_launch_description():
     cam_on = IfCondition(LaunchConfiguration('camera'))
     accel_ok = imu_readable('accel_3d')
@@ -175,7 +211,12 @@ def generate_launch_description():
                 "'", LaunchConfiguration('camera'), "'.lower() == 'true' and '",
                 LaunchConfiguration('camera_watchdog'),
                 "'.strip().lower() not in ('off', 'false', '0', 'none')"]))),
+        ExecuteProcess(
+            cmd=['python3', os.path.join(WS, 'robot', 'net_image.py'), 'pack'] + PACK,
+            output='screen', additional_env=PY_ENV, name='net_image_pack',
+            respawn=True, respawn_delay=2.0, condition=cam_on),
         OpaqueFunction(function=lidar),
+        OpaqueFunction(function=network),
         # it reopens the port itself when the ESP32 is unplugged; respawned only if it dies anyway
         ExecuteProcess(
             cmd=['python3', os.path.join(WS, 'app', 'vacuum_bridge.py'), '--ros-args',

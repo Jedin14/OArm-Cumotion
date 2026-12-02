@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """twopc/check.sh's ROS part: which of the other PC's nodes are seen, and what arrives how often.
-Only listens (a few seconds), then exits by itself.
+Only listens (a few seconds), then exits by itself. Never pulls the raw camera over Wi-Fi.
 
-    python3 twopc/check_ros.py brain|io
+    python3 twopc/check_ros.py brain|io [wifi|wired]
 """
 import sys
 import time
@@ -11,29 +11,32 @@ import rclpy
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rosidl_runtime_py.utilities import get_message
 
-# the other PC's nodes this one must see
-EXPECT = {
-    'brain': ['/controller_manager', '/camera/camera', '/l2_driver', '/vacuum_bridge',
-              '/camera_watchdog'],
-    'io': ['/move_group', '/robot_state_publisher', '/net_relay', '/cumotion_planner'],
-}
-# topic -> what it is; how often it should come (per s)
-TOPICS = {
-    'brain': [('/joint_states', 'the motors (USB PC)', 50),
-              ('/io/camera/color/image_raw', 'camera colour over the network', 12),
-              ('/camera/camera/color/image_raw', 'camera colour after the relay', 12),
-              ('/camera/camera/aligned_depth_to_color/image_raw', 'aligned depth after the relay', 12),
-              ('/camera/camera/depth/image_rect_raw_in', 'depth for the octomap (network)', 12),
-              ('/l2/cloud', 'the L2 (USB PC)', 8)],
-    'io': [('/joint_states', 'the motors (this PC)', 50),
-           ('/io/camera/color/image_raw', 'camera colour (this PC)', 12),
-           ('/l2/cloud', 'the L2 (this PC)', 8)],
-}
 LISTEN_S = 5.0
+
+
+def expected(role, link):
+    """(nodes of the other PC, [(topic, what, per s)])"""
+    if role == 'brain':
+        nodes = ['/controller_manager', '/camera/camera', '/camera_watchdog', '/l2_driver',
+                 '/vacuum_bridge', '/net_image_pack']
+        net = ('/io/camera/color/compressed', 'camera colour, compressed (network)', 12) \
+            if link == 'wifi' else ('/io/camera/color/image_raw', 'camera colour, raw (network)', 12)
+        topics = [('/joint_states', 'the motors (receiver)', 50), net,
+                  ('/camera/camera/color/image_raw', 'camera colour here', 12),
+                  ('/camera/camera/aligned_depth_to_color/image_raw', 'aligned depth here', 12),
+                  ('/l2/cloud', 'the L2 (receiver)', 8)]
+    else:
+        nodes = ['/move_group', '/robot_state_publisher', '/cumotion_planner']
+        topics = [('/joint_states', 'the motors (this PC)', 50),
+                  ('/io/camera/color/image_raw', 'camera colour (this PC)', 12),
+                  ('/l2/cloud', 'the L2 (this PC)', 8)]
+    return nodes, topics
 
 
 def main():
     role = sys.argv[1] if len(sys.argv) > 1 else 'brain'
+    link = sys.argv[2] if len(sys.argv) > 2 else 'wifi'
+    want_nodes, want_topics = expected(role, link)
     rclpy.init()
     node = rclpy.create_node('two_pc_check')
     end = time.monotonic() + 4.0                 # discovery
@@ -42,14 +45,14 @@ def main():
     names = {('/' + n if ns == '/' else f'{ns}/{n}').replace('//', '/')
              for n, ns in node.get_node_names_and_namespaces()}
     print(f'  ROS nodes seen: {len(names)}')
-    missing = [n for n in EXPECT[role] if n not in names]
-    for n in EXPECT[role]:
+    missing = [n for n in want_nodes if n not in names]
+    for n in want_nodes:
         print(f"    {'ok     ' if n in names else 'MISSING'} {n}")
 
     types = dict(node.get_topic_names_and_types())
     counts, subs = {}, []
     qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
-    for topic, _what, _rate in TOPICS[role]:
+    for topic, _what, _rate in want_topics:
         if topic in types:
             counts[topic] = 0
             subs.append(node.create_subscription(
@@ -61,7 +64,7 @@ def main():
     span = time.monotonic() - start
     slow = []
     print(f'  messages in {span:.0f} s:')
-    for topic, what, rate in TOPICS[role]:
+    for topic, what, rate in want_topics:
         if topic not in counts:
             print(f'    none    {topic}  ({what}: no publisher)')
             slow.append(topic)

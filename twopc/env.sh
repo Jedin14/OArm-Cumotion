@@ -1,50 +1,90 @@
-# Sourced, not run: the two-PC network settings from twopc/two_pc.env (twopc/README.md).
-# native/setup.bash sources this on the main PC when two_pc.env exists; twopc/io_env.sh on the
-# USB PC. Works out which of the two PCs this is from its own addresses, then points FastDDS at
-# the other one:
-#   * only the wired address (BRAIN_IP / IO_IP) carries ROS -- beast also has Wi-Fi on the same
-#     office network, and pictures must not go that way
-#   * the other PC is found by multicast AND by its address (works where multicast is blocked)
-#   * big socket buffers for the camera's pictures (and the kernel's limits: twopc/sysctl conf)
-# Shared memory stays on for everything on the same PC.
+# Sourced, not run: the two-PC ROS network settings (twopc/README.md).
+#
+#   receiver (the robot's PC, USB / CAN plugged in): TWO_PC_ROLE=io, from twopc/robot.env
+#       its ROS domain is its own (ROS_DOMAIN_ID there, one per robot), its address is whatever
+#       NET_IFACE (the Wi-Fi) has now
+#   main PC (the brain): TWO_PC_ROLE=brain (the default), from twopc/brain.env and
+#       twopc/generated/target.env -- the robot twopc/connect.sh found by its ID: its address and
+#       its domain. native/setup.bash sources this file while target.env exists.
+#
+# FastDDS then talks only on NET_IFACE's address, finds the other PC by its address (no multicast
+# on the Wi-Fi), keeps shared memory for programs on the same PC (32 MB segments: the default
+# 512 KB lost half the camera's frames), and uses camera-sized socket buffers.
 
 _TWOPC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-_TWOPC_ENV="${TWO_PC_ENV:-${_TWOPC_DIR}/two_pc.env}"
 
 _twopc_main() {
-    if [[ ! -f "${_TWOPC_ENV}" ]]; then
-        echo "two-pc: ${_TWOPC_ENV} is missing: cp twopc/two_pc.env.example twopc/two_pc.env" >&2
+    local role="${TWO_PC_ROLE:-brain}" self peers=() domain v a
+    case "${role}" in
+        io)
+            [[ -f "${_TWOPC_DIR}/robot.env" ]] || {
+                echo "two-pc: twopc/robot.env is missing: cp twopc/robot.env.example twopc/robot.env" >&2
+                return 1; }
+            set -a; source "${_TWOPC_DIR}/robot.env"; set +a
+            if [[ ! "${ROBOT_ID:-}" =~ ^[A-Za-z0-9_]+$ ]]; then
+                echo "two-pc: ROBOT_ID='${ROBOT_ID:-}' in twopc/robot.env: letters, digits, _ only" >&2
+                return 1
+            fi
+            domain="${ROS_DOMAIN_ID:-}"
+            ;;
+        brain)
+            [[ -f "${_TWOPC_DIR}/brain.env" ]] && { set -a; source "${_TWOPC_DIR}/brain.env"; set +a; }
+            [[ -f "${_TWOPC_DIR}/generated/target.env" ]] || {
+                echo "two-pc: not connected to a robot (twopc/connect.sh <ID>)" >&2
+                return 1; }
+            set -a; source "${_TWOPC_DIR}/generated/target.env"; set +a
+            domain="${ROBOT_DOMAIN:-}"
+            ;;
+        *) echo "two-pc: TWO_PC_ROLE=${role}? (io or brain)" >&2; return 1 ;;
+    esac
+    if [[ ! "${domain}" =~ ^[0-9]+$ ]] || (( domain > 101 )); then
+        echo "two-pc: ROS domain '${domain}' is not 0-101" >&2
         return 1
     fi
-    set -a
-    # shellcheck disable=SC1090
-    source "${_TWOPC_ENV}"
-    set +a
-    local mine role self peer a allow=()
-    mine="$(ip -4 -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1)"
-    if grep -qxF "${BRAIN_IP:-none}" <<< "${mine}"; then
-        role=brain; self="${BRAIN_IP}"; peer="${IO_IP}"
-        for a in ${BRAIN_ALSO:-}; do
-            grep -qxF "${a}" <<< "${mine}" && allow+=("${a}")
-        done
-    elif grep -qxF "${IO_IP:-none}" <<< "${mine}"; then
-        role=io; self="${IO_IP}"; peer="${BRAIN_IP}"
-    else
-        echo "two-pc: this PC has neither BRAIN_IP ${BRAIN_IP:-?} nor IO_IP ${IO_IP:-?} (cable in?" \
-             "address set?): ROS stays on this PC (one-PC settings)" >&2
-        unset TWO_PC_ROLE TWO_PC_SELF TWO_PC_PEER
-        return 0
+    NET_IFACE="${NET_IFACE:-wlo1}"
+    self="$(ip -4 -o addr show dev "${NET_IFACE}" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)"
+    if [[ -z "${self}" ]]; then
+        echo "two-pc: ${NET_IFACE} has no address (Wi-Fi off? NET_IFACE in twopc/*.env?)" >&2
+        return 1
+    fi
+    peers=("${self}")
+    if [[ "${role}" == brain ]]; then
+        [[ "${ROBOT_IP:-}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || {
+            echo "two-pc: ROBOT_IP='${ROBOT_IP:-}' in twopc/generated/target.env" >&2; return 1; }
+        [[ "${ROBOT_IP}" != "${self}" ]] && peers+=("${ROBOT_IP}")
     fi
 
-    local out="${_TWOPC_DIR}/generated/fastdds_${role}.xml" tmp ips=""
     mkdir -p "${_TWOPC_DIR}/generated"
-    for a in "${self}" "${allow[@]}"; do
-        ips+="            <address>${a}</address>"$'\n'
+    _twopc_xml "${_TWOPC_DIR}/generated/fastdds_${role}.xml" "${self}" "${peers[@]}"
+    if [[ "${role}" == io ]]; then
+        # the domain bridge also listens to domain 0's devices, which announce by multicast
+        _twopc_xml "${_TWOPC_DIR}/generated/fastdds_io_bridge.xml" "${self}" "${peers[@]}" 239.255.0.1
+    fi
+
+    export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+    export FASTRTPS_DEFAULT_PROFILES_FILE="${_TWOPC_DIR}/generated/fastdds_${role}.xml"
+    export ROS_DOMAIN_ID="${domain}" ROS_LOCALHOST_ONLY=0
+    export TWO_PC_ROLE="${role}" TWO_PC_SELF="${self}" NET_IFACE
+    export TWO_PC_LINK="${LINK:-wifi}"
+    if [[ "${role}" == io ]]; then
+        echo "two-pc: receiver ${ROBOT_ID} on ${NET_IFACE} ${self}, ROS domain ${domain}"
+    else
+        echo "two-pc: main PC on ${NET_IFACE} ${self} -> robot ${ROBOT_ID} at ${ROBOT_IP}" \
+             "(${ROBOT_HOST:-?}), ROS domain ${domain}, ${TWO_PC_LINK}"
+    fi
+}
+
+# _twopc_xml OUT SELF PEER... : the FastDDS profile (rewritten only when it changes)
+_twopc_xml() {
+    local out="$1" self="$2" tmp p locs=""
+    shift 2
+    for p in "$@"; do
+        locs+="            <locator><udpv4><address>${p}</address></udpv4></locator>"$'\n'
     done
     tmp="$(mktemp "${out}.XXXXXX")"
     cat > "${tmp}" <<EOF
 <?xml version="1.0" encoding="UTF-8" ?>
-<!-- written by twopc/env.sh from twopc/two_pc.env ($(date '+%F %T')): edit those, not this -->
+<!-- written by twopc/env.sh: edit twopc/robot.env / brain.env, not this -->
 <dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
   <profiles>
     <transport_descriptors>
@@ -60,7 +100,8 @@ _twopc_main() {
         <receiveBufferSize>8388608</receiveBufferSize>
         <maxInitialPeersRange>64</maxInitialPeersRange>
         <interfaceWhiteList>
-${ips}        </interfaceWhiteList>
+          <address>${self}</address>
+        </interfaceWhiteList>
       </transport_descriptor>
     </transport_descriptors>
     <participant profile_name="two_pc" is_default_profile="true">
@@ -72,32 +113,27 @@ ${ips}        </interfaceWhiteList>
         <useBuiltinTransports>false</useBuiltinTransports>
         <builtin>
           <initialPeersList>
-            <locator><udpv4><address>239.255.0.1</address></udpv4></locator>
-            <locator><udpv4><address>${self}</address></udpv4></locator>
-            <locator><udpv4><address>${peer}</address></udpv4></locator>
-          </initialPeersList>
+${locs}          </initialPeersList>
         </builtin>
       </rtps>
     </participant>
   </profiles>
 </dds>
 EOF
-    # the same apart from the date line: keep the old file (programs may be reading it)
-    if [[ -f "${out}" ]] && diff -q <(sed 1,2d "${out}") <(sed 1,2d "${tmp}") > /dev/null; then
+    chmod 0644 "${tmp}"
+    if [[ -f "${out}" ]] && cmp -s "${out}" "${tmp}"; then
         rm -f "${tmp}"
     else
         mv -f "${tmp}" "${out}"
     fi
-
-    export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-    export FASTRTPS_DEFAULT_PROFILES_FILE="${out}"
-    export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
-    export ROS_LOCALHOST_ONLY=0
-    export TWO_PC_ROLE="${role}" TWO_PC_SELF="${self}" TWO_PC_PEER="${peer}"
-    echo "two-pc: this is the $( [[ ${role} == brain ]] && echo 'main PC' || echo 'USB PC' )" \
-         "(${self}), the other is ${peer}; ROS domain ${ROS_DOMAIN_ID}"
 }
 
 _twopc_main
-unset -f _twopc_main
-unset _TWOPC_DIR _TWOPC_ENV
+_twopc_rc=$?
+unset -f _twopc_main _twopc_xml
+unset _TWOPC_DIR
+if (( _twopc_rc != 0 )); then
+    unset TWO_PC_ROLE TWO_PC_SELF _twopc_rc
+    return 1
+fi
+unset _twopc_rc

@@ -2,18 +2,19 @@
 
   the TF            robot_state_publisher (from the motors' /joint_states, which come from the USB PC)
   planning          move_group (MoveIt) + cuMotion (GPU); RViz
-  the camera        robot/net_relay.py: the USB PC's /io/camera/... pictures back under
-                    /camera/camera/... here (one copy over the network)
-  the octomap       robot/octomap_gater.py (octomap:=static, the default) or the relay (live)
+  the camera        the receiver's /io/camera/... pictures back under /camera/camera/... here,
+                    one copy over the network: compressed (link:=wifi, robot/net_image.py unpack)
+                    or raw (link:=wired, robot/net_relay.py)
+  the octomap       robot/octomap_gater.py (octomap:=static, the default) or all depth frames (live)
   the LiDAR         robot/lidar_bridge.py (its mount from launch_everything.launch.py, as
                     robot/sensor_align.py calibrated it)
   the scene         robot/camera_guard.py, robot/height_box.py, the 'level' frame
   the boot walk     robot/boot_pre_pick.py (waits for the LiDAR and a filled octomap)
 
-Start the USB PC first (twopc/run_io.sh there), then:
+Start the receiver first (twopc/run_io.sh there), then on this PC:
 
-    twopc/run_brain.sh                         # this PC; then native/run_web_gui.sh as always
-    twopc/run_brain.sh use_rviz:=false lidar:=off
+    twopc/run_brain.sh [ROBOT_ID]              # finds it, connects, starts this; then
+    native/run_web_gui.sh                      # as always (it joins the same robot)
 """
 import os
 import sys
@@ -87,12 +88,19 @@ def sensors(context):
     cfg = context.launch_configurations
     static = cfg['octomap'].strip().lower() == 'static'
     lidar_on = not common.is_off(cfg['lidar'])
-    pairs = ['/io/camera/color/image_raw=/camera/camera/color/image_raw',
-             '/io/camera/aligned_depth_to_color/image_raw=/camera/camera/aligned_depth_to_color/image_raw']
-    if not static:                       # live: every depth frame into the octomap
-        pairs.append('/camera/camera/depth/image_rect_raw_in=/camera/camera/depth/image_rect_raw')
-    nodes = [py('robot/net_relay.py', *pairs, name='net_relay')]
-    if static:                           # static: only the frames the gater lets through
+    # static: the gater gets every depth frame and passes on the ones the octomap should see
+    depth_out = '/camera/camera/depth/image_rect_raw' + ('_in' if static else '')
+    if cfg['link'].strip().lower() == 'wired':
+        nodes = [py('robot/net_relay.py',
+                    '/io/camera/color/image_raw=/camera/camera/color/image_raw',
+                    '/io/camera/aligned_depth_to_color/image_raw=/camera/camera/aligned_depth_to_color/image_raw',
+                    f'/io/camera/depth/image_rect_raw={depth_out}', name='net_relay')]
+    else:
+        nodes = [py('robot/net_image.py', 'unpack',
+                    '/io/camera/color/compressed=/camera/camera/color/image_raw',
+                    '/io/camera/aligned_depth_to_color/compressed=/camera/camera/aligned_depth_to_color/image_raw',
+                    f'/io/camera/depth/compressed={depth_out}', name='net_image_unpack')]
+    if static:
         nodes.append(py('robot/octomap_gater.py', name='octomap_gater', respawn=False))
     if lidar_on:
         m = common.lidar_mount()
@@ -115,11 +123,14 @@ def generate_launch_description():
     deg = lambda arg: PythonExpression(['str(', LaunchConfiguration(arg), ' * 0.017453293)'])
     return LaunchDescription([
         DeclareLaunchArgument('use_rviz', default_value='true'),
+        DeclareLaunchArgument('link', default_value=os.environ.get('TWO_PC_LINK', 'wifi'),
+                              description='wifi: the camera compressed (~30 Mbit/s); wired: raw '
+                                          '(~300 Mbit/s, gigabit cable only)'),
         DeclareLaunchArgument('octomap', default_value='static',
                               description='static: the gater decides which depth frames reach the '
                                           'octomap; live: all of them'),
         DeclareLaunchArgument('lidar', default_value='on',
-                              description='off: the USB PC runs no LiDAR (lidar:=off there too)'),
+                              description='off: the receiver runs no LiDAR (lidar:=off there too)'),
         DeclareLaunchArgument('boot_pre_pick', default_value='true',
                               description='walk both arms to navigation_state once the world is seen'),
         DeclareLaunchArgument('camera_guard', default_value='on'),
