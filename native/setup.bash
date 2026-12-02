@@ -205,6 +205,16 @@ if [[ "${ISAAC_NATIVE_USE_UDP_PROFILE:-0}" == "1" ]]; then
     fi
 fi
 
+# --- 5b. two PCs (2026-12-02, twopc/README.md) -------------------------------
+# With twopc/two_pc.env present, ROS here also talks to the USB PC (the arms' CAN, the camera,
+# the LiDAR, the vacuum): its domain, its wired address only, the camera-sized buffers. Every
+# tool that sources this file (the web GUI, the box model, sensor_align, ros2 in a terminal)
+# then joins it. No two_pc.env: nothing changes.
+if [[ -f "${_WS_DIR}/twopc/two_pc.env" ]]; then
+    # shellcheck disable=SC1091
+    source "${_WS_DIR}/twopc/env.sh"
+fi
+
 # --- 6. container path compatibility ---------------------------------------
 # 96 files in this workspace hardcode the container's mount point, including
 # openarm.yml, launch_everything.launch.py and the mesh paths inside

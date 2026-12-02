@@ -1,6 +1,10 @@
 # Everyday commands (on beast)
 
 native/run_launch_everything.sh   # terminal 1: robot, MoveIt, cuMotion, camera; arms boot to navigation
+# TWO PCs (2026-12-02, twopc/README.md): the USB / CAN PC runs only the hardware, beast the rest
+#   twopc/run_io.sh       (USB PC: motors, D455, L2, vacuum)   then on beast:
+#   twopc/run_brain.sh    (MoveIt, cuMotion, relay, octomap, LiDAR bridge, boot walk), native/run_web_gui.sh
+#   twopc/check.sh        (link, clocks, nodes, frame rates)   twopc/sync_to_io.sh after URDF/gains changes
 #   the camera's accelerometer (the box picker's tilt from gravity) is on by itself once its motion
 #   sensor is readable -- the RealSense udev rules, once, on beast (then unplug and replug the camera):
 #     sudo wget -O /etc/udev/rules.d/99-realsense-libusb.rules https://raw.githubusercontent.com/IntelRealSense/librealsense/master/config/99-realsense-libusb.rules

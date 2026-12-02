@@ -1,0 +1,6 @@
+# the USB PC's build, the generated FastDDS profile, the site's own addresses
+build/
+install/
+log/
+generated/
+two_pc.env
