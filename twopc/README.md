@@ -93,6 +93,9 @@ disconnects (back to ROS on that PC only). Do that before using the one-PC
 
 ## After changing something
 
+The two PCs' workspaces are kept the same by `twopc/sync.sh` on the main PC (both ways, every
+10 s; git only for stable updates, from beast): [GUIDE.md](GUIDE.md), part 3.
+
 The calibration tools, the URDF, the motors' gains files and the motor driver are read by the
 receiver. While beast is both the PC you edit on and the receiver, nothing to do: restart
 `twopc/run_io.sh`. With a dedicated receiver: `twopc/sync_to_io.sh user@its-address`, then restart
