@@ -97,7 +97,8 @@ wired port, 10.71.172.179 now).
 
 ### One time
 
-**1. Copy the workspace from beast.** Use the same path if you can. The build trees and Python
+**1. Copy the workspace from beast.** Use the same path if you can. (After this, `twopc/sync.sh`
+keeps it the same: Part 3.) The build trees and Python
 environments are left out because step 2 rebuilds them (they're ~15 GB and tied to beast).
 ```bash
 # on the main PC
@@ -167,27 +168,50 @@ one-PC on the main PC itself, run `twopc/connect.sh --off` there.
 
 ---
 
-## Part 3: after a change, which PC needs it
+## Part 3: keeping the two PCs the same
 
-Each PC runs its own copy of the workspace. A change only takes effect on the PC that has it.
+Each PC runs its own copy of the workspace. `twopc/sync.sh` on the main PC keeps them the same,
+always: every 10 s it copies what changed on beast to the main PC, then what changed on the main
+PC to beast (rsync over ssh).
+
+- **Newer wins:** if the same file changed on both PCs, the newer copy is kept.
+- **Nothing is deleted:** a file deleted on one PC comes back from the other. To get rid of a
+  file, delete it on both.
+- **Not synced** ([rsync-exclude.txt](rsync-exclude.txt)): the Python environments and builds,
+  `robot.env` / `brain.env` / `generated/`, `.git`, box picker outputs.
+- **Git is separate:** only stable updates go to git, committed and pushed **from beast only**.
+  Don't commit or pull on the main PC. Its files come from the sync, and its own git will show
+  them as changes; that's expected.
+
+### Set it up once (on the main PC)
+
+```bash
+cd ~/workspaces/isaac_ros-dev
+ls ~/.ssh/id_ed25519.pub || ssh-keygen -t ed25519     # a key (Enter for no passphrase)
+ssh-copy-id mr@beast.local                            # beast's password, once
+ssh mr@beast.local true                               # must now work without a password
+twopc/sync.sh --check                                 # lists what the first round would copy
+twopc/sync.sh --install                               # runs always, from login on (no sudo)
+loginctl enable-linger $USER                          # optional: also while logged out
+```
+If `beast.local` isn't found, put `SYNC_HOST=mr@10.71.172.110` in `twopc/brain.env`.
+
+Watch it with `twopc/sync.sh --log`; stop it with `twopc/sync.sh --uninstall`. To try it in a
+terminal instead of a service: `twopc/sync.sh` (Ctrl-C stops), or `twopc/sync.sh --once`.
+
+### After a change arrives, what to restart
+
+A synced file takes effect when the program that reads it starts again:
 
 | What changed | Read by | Then |
 |---|---|---|
-| the URDF (joint zeros; the calibration tools rewrite it) | **both** (USB PC: motor driver; main PC: TF, MoveIt) | copy to beast (below), restart `run_io.sh` and `run_brain.sh` |
-| motor gains (`calibration/motor_gains_*.yaml`) | USB PC | copy to beast, restart `run_io.sh` |
-| the motor driver's C++ (`src/openarm_ros2/openarm_hardware`) | USB PC | copy to beast, then on beast `native/build_ws.sh --packages-select openarm_hardware`, restart `run_io.sh` |
-| camera / LiDAR mount, arm model, tip corrections, tools, app and box picker code | main PC | restart `run_brain.sh` or the web GUI |
+| the URDF / xacro (`src/openarm_description`: joint zeros; calibration tools rewrite it) | **both** | on both: `native/build_ws.sh --packages-select openarm_description`, then restart `run_io.sh` and `run_brain.sh` |
+| motor gains (`calibration/motor_gains_*.yaml`) | USB PC | restart `run_io.sh` |
+| the motor driver's C++ (`src/openarm_ros2/openarm_hardware`) | USB PC | on beast: `native/build_ws.sh --packages-select openarm_hardware`, restart `run_io.sh` |
+| camera / LiDAR mount, arm model, tip corrections, tools, app, `robot/*.py`, box picker code | main PC | restart `run_brain.sh` or the web GUI |
 
-**Main PC to beast** (the hardware files only; beast's `robot.env` is never touched):
-```bash
-# on the main PC
-twopc/sync_to_io.sh mr@beast.local --no-build
-```
-Use `--no-build` for beast: its `run_io.sh` runs from beast's own native environment.
-
-**Beast to main PC** (edits made on beast, e.g. by a Claude Code session there): run the rsync
-from Part 2 step 1 again with `-au` instead of `-a`. The `-u` keeps any file that is newer on the
-main PC, such as a calibration you just ran there.
+`twopc/sync_to_io.sh` is only for a dedicated USB PC without the native environment; with the
+sync running, beast doesn't need it.
 
 ---
 

@@ -1,0 +1,32 @@
+# What NOT to copy between the two PCs with rsync (twopc/GUIDE.md, part 3):
+#   rsync -au --exclude-from=twopc/rsync-exclude.txt <from>/ <to>/
+# Each PC builds its own environments and keeps its own settings and git history.
+
+# the Python environments and builds (rebuilt per PC: native/install.sh, box_picker/src/setup.sh)
+/native/venv/
+/native/build/
+/native/install/
+/native/root/
+/native/aptroot/
+/native/cache/
+/native/logs/
+/box_picker/src/.venv/
+/build/
+/install/
+/log/
+/twopc/build/
+/twopc/install/
+/twopc/log/
+
+# each PC's own two-PC settings
+/twopc/robot.env
+/twopc/brain.env
+/twopc/generated/
+
+# each PC's own git history (use git or rsync to sync, not both at once)
+/.git/
+
+# big run outputs (snapshots, sessions) and Python caches
+/box_picker/src/outputs/
+__pycache__/
+*.pyc
