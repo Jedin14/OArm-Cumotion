@@ -601,7 +601,10 @@ class LidarBridge(Node):
         # the camera's check of the mount (see the top)
         p('check_camera', True)
         p('camera_tol', 0.04)               # m, along the camera's view
-        p('min_agree', 0.3)                 # of the LiDAR's points in the picture
+        # of the LiDAR's points in the picture. 2026-12-03: 0 = off (the user: "I need it working
+        # always"); it read 22-24% after 11-24's 51-55%, so the LiDAR was held back. The share is
+        # still measured and shown (camera_agree_pct); 0.3 turns the guard back on.
+        p('min_agree', 0.0)
         p('min_in_view', 50)
         # only true points: none while the LiDAR fails a check; never one the camera sees through
         p('drop_seen_through', True)

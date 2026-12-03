@@ -1,5 +1,7 @@
 # Two PCs over Wi-Fi: the main PC thinks, the robot's PC (the receiver) runs the hardware
 
+Step-by-step setup for each PC (the USB PC and the main PC): [GUIDE.md](GUIDE.md).
+
 The one-PC setup (`native/run_launch_everything.sh`) is unchanged and still works. This folder
 adds a second way to run the same robot:
 
