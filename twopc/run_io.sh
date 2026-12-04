@@ -26,5 +26,75 @@ if [[ ! -e /workspaces/isaac_ros-dev ]]; then
     echo "  sudo mkdir -p /workspaces && sudo ln -s '${WS}' /workspaces/isaac_ros-dev" >&2
     exit 1
 fi
+# An earlier robot launch on this PC (run_io.sh, or the one-PC run_launch_everything.sh) owns the
+# CAN buses and the camera too: stopped first, the way Ctrl-C stops it (then harder if it hangs)
+old="$(pgrep -f 'ros2 launch .*robot/(io|launch_everything)\.launch\.py' | grep -vx "$$" || true)"
+if [[ -n "${old}" ]]; then
+    echo "an earlier robot launch is running here: stopping it first"
+    for pid in ${old}; do echo "  pid ${pid}: $(ps -o args= -p "${pid}" | cut -c1-110)"; done
+    kill -INT ${old} 2> /dev/null || true
+    for _ in $(seq 1 75); do                        # up to 15 s for its nodes to shut down
+        kill -0 ${old} 2> /dev/null || break
+        sleep 0.2
+    done
+    if kill -0 ${old} 2> /dev/null; then
+        echo "  still running after 15 s: stopping it harder"
+        kill -TERM ${old} 2> /dev/null || true
+        sleep 3
+        kill -9 ${old} 2> /dev/null || true
+    fi
+    sleep 1
+    echo "  stopped"
+fi
 "${WS}/native/clean_dds_shm.sh" || true           # shared-memory files left by dead ROS processes
+
+# The D455 is ours: anything else that has it open is stopped first (2026-12-03: a teleop program
+# held its colour camera; the driver got "Device or resource busy", the watchdog reset the camera
+# every 20 s and the box picker had no pictures). Every device file of the D455 is looked at: its
+# video nodes, its IMU (iio / hidraw) and its raw USB node (librealsense programs open that).
+d455_holders() {
+    local usb dev v pid
+    for usb in /sys/bus/usb/devices/*; do
+        [[ "$(cat "${usb}/idVendor" 2> /dev/null)" == 8086 ]] || continue
+        grep -qi realsense "${usb}/product" 2> /dev/null || continue
+        usb="$(readlink -f "${usb}")"
+        {
+            printf '/dev/bus/usb/%03d/%03d\n' "$(cat "${usb}/busnum")" "$(cat "${usb}/devnum")"
+            for v in /sys/class/video4linux/* /sys/class/hidraw/* /sys/bus/iio/devices/iio:device*; do
+                [[ -e "${v}" && "$(readlink -f "${v}")" == "${usb}"/* ]] && echo "/dev/$(basename "${v}")"
+            done
+        } | while read -r dev; do
+            [[ -e "${dev}" ]] || continue
+            for pid in $(fuser "${dev}" 2> /dev/null); do
+                pid="${pid//[^0-9]/}"
+                [[ -n "${pid}" && "${pid}" != "$$" ]] && echo "${pid}"
+            done
+        done
+    done | sort -un
+}
+if [[ " $* " != *" camera:=false "* ]]; then
+    pids="$(d455_holders)"
+    if [[ -n "${pids}" ]]; then
+        echo "the D455 is open in other programs: stopping them first"
+        for pid in ${pids}; do
+            echo "  pid ${pid}: $(ps -o args= -p "${pid}" | cut -c1-110)"
+        done
+        kill ${pids} 2> /dev/null || true
+        for _ in $(seq 1 25); do                    # up to 5 s to close
+            [[ -z "$(d455_holders)" ]] && break
+            sleep 0.2
+        done
+        left="$(d455_holders)"
+        if [[ -n "${left}" ]]; then
+            echo "  still open after 5 s: kill -9 ${left}"
+            kill -9 ${left} 2> /dev/null || true
+            sleep 1
+        fi
+        if [[ -n "$(d455_holders)" ]]; then
+            echo "error: the D455 is still in use (another user's program? sudo fuser -v /dev/video*)" >&2
+            exit 1
+        fi
+        echo "  the D455 is free"
+    fi
+fi
 exec ros2 launch "${WS}/robot/io.launch.py" "$@"

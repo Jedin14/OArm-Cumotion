@@ -191,6 +191,16 @@ class WebStack(pick_stack.PickStack):
         for line in getattr(getattr(self, 'arm_models', None), 'notes', None) or []:
             self.log.append({'t': time.time(), 'text': line,
                              'error': line.startswith('WARNING')})
+        # BARCODE PHOTO (2026-12-03): the button asks robot/barcode_capture.py (next to the
+        # camera, on the USB PC) for one full-resolution colour picture: /barcode_request ->
+        # /barcode (+ /barcode/status). The page shows its status and the last picture.
+        from std_msgs.msg import Empty as RosEmpty
+        self.barcode_pub = node.create_publisher(RosEmpty, '/barcode_request', 10)
+        self.barcode = {}             # /barcode/status: state, ok, message, time
+        self.barcode_jpg = None       # (JPEG bytes, time received) of the last /barcode picture
+        node.create_subscription(RosString, '/barcode/status', self._on_barcode_status, latched)
+        node.create_subscription(RosImage, '/barcode', self._on_barcode_image, QoSProfile(
+            depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.error = False
         self.aruco = cv2.aruco.DetectorParameters_create()
         self._found = ((), None)
@@ -258,6 +268,17 @@ class WebStack(pick_stack.PickStack):
             self.bypass = not self.bypass
             return True, ('bypass on: a box that can be picked is picked at once' if self.bypass
                           else 'bypass off: DETECT BOX waits for MOVE')
+        if name == 'barcode':
+            # nothing moves, but the camera changes resolution for ~2 s: not while busy
+            if self.busy:
+                return False, 'busy: a barcode photo only while the robot is idle'
+            if not self.barcode_pub.get_subscription_count():
+                return False, ('no barcode capture is listening on /barcode_request '
+                               '(robot/barcode_capture.py starts with twopc/run_io.sh)')
+            from std_msgs.msg import Empty as RosEmpty
+            self.barcode_pub.publish(RosEmpty())
+            self.say('BARCODE PHOTO: asked for one 1280 x 800 picture (/barcode_request)')
+            return True, 'barcode photo requested'
         picker = self.picker_action(name, data)
         if picker is not None:
             return picker
@@ -630,6 +651,25 @@ class WebStack(pick_stack.PickStack):
         self.history.append({'n': self._history_n, 'jpg': close_up[0] if close_up else None,
                              'tone': 'ok' if picked is True else 'bad' if picked is False else 'edge',
                              'outcome': r.get('outcome'), 'time': time.strftime('%H:%M:%S')})
+
+    def _on_barcode_status(self, msg):
+        try:
+            d = json.loads(msg.data)
+        except ValueError:
+            return
+        old_t = self.barcode.get('time')
+        self.barcode = d
+        if d.get('state') in ('done', 'failed') and d.get('time') != old_t \
+                and time.time() - float(d.get('time') or 0) < 30:
+            self.say(f"BARCODE PHOTO: {d.get('message')}", not d.get('ok'))
+
+    def _on_barcode_image(self, msg):
+        try:
+            ok, jpg = cv2.imencode('.jpg', decode_image(msg), [cv2.IMWRITE_JPEG_QUALITY, 95])
+            if ok:
+                self.barcode_jpg = (jpg.tobytes(), time.time())
+        except ValueError:
+            pass
 
     def _on_picker_view(self, msg):
         try:
@@ -2438,6 +2478,9 @@ class WebStack(pick_stack.PickStack):
                       is not None and self.calib_view is None
                       and not (self.picker_on and self.picker_view is not None) else None),
             'picker': self.picker_state(),
+            'barcode': {'state': self.barcode.get('state'), 'ok': self.barcode.get('ok'),
+                        'message': self.barcode.get('message'), 'time': self.barcode.get('time'),
+                        'image': self.barcode_jpg[1] if self.barcode_jpg else None},
             'models': models, 'model_when': raw.get('when'),
             'depth_n': len(getattr(self, 'depth_samples', [])),
             'depth_cal': self._depth_cal_text(),
@@ -2696,6 +2739,14 @@ def make_app(stack):
         if stack.close_up is None:
             return Response(status_code=404)
         return Response(stack.close_up[0], media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
+
+    @app.get('/barcode.jpg')
+    def barcode_jpg():
+        """The last barcode photo (/barcode, 1280 x 800), as JPEG."""
+        from fastapi.responses import Response
+        if stack.barcode_jpg is None:
+            return Response(status_code=404)
+        return Response(stack.barcode_jpg[0], media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
 
     @app.get('/picker/history/{n}.jpg')
     def history(n: int):

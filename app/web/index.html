@@ -163,7 +163,9 @@
               <button class="btn" data-action="skip_box" id="btnSkip" title="Never choose this box again, until Forget skipped (it still blocks the boxes behind and under it)">Skip box</button>
               <button class="btn" data-action="check_now" id="btnCheckNow" title="The pick check now, as if the robot said done: new frames against the last detection (a box taken by hand, or to look again)">Check now <kbd>H</kbd></button>
               <button class="btn" data-action="snapshot_save" id="btnSnap" title="Save the colour + depth picture now, with the tilt (box_picker/src/outputs/gui/…/snapshots): pick_pipeline.py --capture replays it">Save picture <kbd>S</kbd></button>
+              <button class="btn" data-action="barcode" id="btnBarcode" title="One colour picture at the D455's full resolution (1280 × 800) on /barcode, for the barcode reader (/barcode_request). The camera pauses ~2 s; only while the robot is idle">Barcode photo</button>
             </div>
+            <div class="why" id="barcodeLine"></div>
             <div class="history" id="history" aria-label="The last picks"></div>
             <div class="why" id="pickerLast"></div>
           </div>

@@ -4,6 +4,7 @@
   the camera    the D455 (realsense2_camera) + robot/camera_watchdog.py
   the LiDAR     the Unitree L2's driver (4D_lidar's l2_driver)
   the vacuum    app/vacuum_bridge.py (the ESP32's relay)
+  barcode       robot/barcode_capture.py: /barcode_request -> a 1280 x 800 colour picture on /barcode
   the beacon    robot/robot_beacon.py: UDP 47600, answers "who is <ROBOT_ID>?" so the main PC
                 finds this PC; this robot's ROS traffic is in its own domain (ROS_DOMAIN_ID)
   domain 0      robot/domain_bridge.py: BRIDGE_TOPICS (the height sensor) from domain 0 into it
@@ -196,6 +197,10 @@ def generate_launch_description():
                               'usb-1a86_USB_Single_Serial_593A033327-if00'),
         DeclareLaunchArgument('lidar_ip', default_value='192.168.1.62'),
         DeclareLaunchArgument('lidar_local_ip', default_value='192.168.1.2'),
+        DeclareLaunchArgument('barcode', default_value='true',
+                              description='robot/barcode_capture.py: /barcode_request -> /barcode'),
+        DeclareLaunchArgument('barcode_profile', default_value='1280x800x15',
+                              description="the barcode picture's colour profile (the D455's largest)"),
         DeclareLaunchArgument('vacuum', default_value='true'),
         DeclareLaunchArgument('vacuum_port', default_value='/dev/serial/by-id/'
                               'usb-Espressif_USB_JTAG_serial_debug_unit_34:CD:B0:16:1D:30-if00'),
@@ -215,6 +220,16 @@ def generate_launch_description():
             cmd=['python3', os.path.join(WS, 'robot', 'net_image.py'), 'pack'] + PACK,
             output='screen', additional_env=PY_ENV, name='net_image_pack',
             respawn=True, respawn_delay=2.0, condition=cam_on),
+        # BARCODE PHOTO (2026-12-03): /barcode_request -> one 1280 x 800 colour picture on /barcode
+        ExecuteProcess(
+            cmd=['python3', os.path.join(WS, 'robot', 'barcode_capture.py'), '--ros-args',
+                 '-p', f'color_topic:={CAMERA_REMAPS[0][1]}',
+                 '-p', ['full_profile:=', LaunchConfiguration('barcode_profile')]],
+            output='screen', additional_env=PY_ENV, name='barcode_capture',
+            respawn=True, respawn_delay=2.0,
+            condition=IfCondition(PythonExpression([
+                "'", LaunchConfiguration('camera'), "'.lower() == 'true' and '",
+                LaunchConfiguration('barcode'), "'.lower() == 'true'"]))),
         OpaqueFunction(function=lidar),
         OpaqueFunction(function=network),
         # it reopens the port itself when the ESP32 is unplugged; respawned only if it dies anyway

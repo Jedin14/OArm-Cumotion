@@ -69,6 +69,9 @@ wired port, 10.71.172.179 now).
    ```
    The same options as before go on the end, for example `twopc/run_io.sh lidar:=off vacuum:=false`.
 
+   Before it starts anything it stops whatever has the D455 open (a teleop or viewer program)
+   and any earlier robot launch on beast (`run_io.sh` or `run_launch_everything.sh`), and says so.
+
 2. Wait until the terminal shows:
    - `two-pc: receiver c60000001 on wlo1 10.71.172.110, ROS domain 1`
    - the `[can]` lines and the controllers loaded (the arms are enabled here)
@@ -82,6 +85,18 @@ wired port, 10.71.172.179 now).
 4. Leave it running and go to the main PC (Part 2, "Every day").
 
 **To stop:** stop the main PC first (Part 2), then Ctrl-C in the `run_io.sh` terminal.
+
+### Barcode photo
+
+`run_io.sh` also starts `robot/barcode_capture.py`. A message on `/barcode_request`
+(`std_msgs/Empty`) makes it publish one colour picture at the D455's full resolution,
+**1280 × 800**, on `/barcode` (`sensor_msgs/Image`, rgb8, latched), with its intrinsics on
+`/barcode/camera_info` and the result on `/barcode/status` (JSON).
+- From the web GUI: **Barcode photo** (box picker card); the line under it links the last picture.
+- From a terminal: `ros2 topic pub --once /barcode_request std_msgs/msg/Empty {}`
+- The camera normally runs at 640 × 480 (everything else is calibrated for that): the capture
+  switches the colour stream up, takes the picture and switches back, ~3 s in all. It is refused
+  while the robot is busy.
 
 ---
 
@@ -168,6 +183,26 @@ one-PC on the main PC itself, run `twopc/connect.sh --off` there.
 
 ---
 
+## Looking at the robot's topics from a terminal (any PC)
+
+A new terminal is in ROS domain 0 and sees only `/parameter_events` and `/rosout`. The robot's
+topics are in its own domain (1), reached only through the two-PC network settings:
+```bash
+source twopc/join.sh          # beast, the main PC (once connected), or a third PC
+ros2 topic list
+```
+**A third PC that only looks** (Ubuntu 22.04 + ROS 2 Humble from apt; it needs just the `twopc`
+folder: `scp -r mr@beast.local:workspaces/isaac_ros-dev/twopc .`):
+```bash
+twopc/connect.sh c60000001              # once: finds the robot by its ID
+source twopc/join.sh 10.71.172.103      # the main PC's address too
+ros2 topic list
+```
+Each PC talks only to the addresses it lists. List the main PC as well, or you see only the
+robot's own topics (motors, camera, LiDAR, barcode) and not the main PC's (GUI, MoveIt,
+`/lidar/status`, the box picker). If its Wi-Fi interface isn't `wlo1`, put `NET_IFACE=...` before
+both commands. Pulling camera pictures to a third PC adds Wi-Fi traffic.
+
 ## Part 3: keeping the two PCs the same
 
 Each PC runs its own copy of the workspace. `twopc/sync.sh` on the main PC keeps them the same,
@@ -225,4 +260,10 @@ sync running, beast doesn't need it.
 | MoveIt: "didn't receive robot state with recent timestamp" | The clocks: `check.sh` clock line; both PCs on network time |
 | beast's address changed (DHCP) | Restart `run_brain.sh` (it asks the beacon again) |
 | arms don't come up | The `run_io.sh` terminal on beast: the `[can]` lines and the controller spawner |
+| `run_io.sh`: "the D455 is open in other programs: stopping them first" | Normal: it stops whatever holds the camera (12-03: a teleop app in the VNC session) and an earlier robot launch, then starts. "still in use" after that: another user's program (`sudo fuser -v /dev/video*`) |
+| Barcode photo: "the robot is busy" / "no barcode capture is listening" | Only while the robot is idle; the capture node starts with `twopc/run_io.sh` (`barcode:=false` leaves it out) |
+| box picker: "no colour + depth pair in 5 s" | The camera isn't sending pictures: `twopc/check.sh`, and the camera driver's lines in the `run_io.sh` terminal |
+| pick fails: "in the way: unseen_walls" | The LiDAR wasn't trusted at that capture (`/lidar/status` ok false), so walls went up where the camera can't see. Fix the LiDAR, press Detect again |
+| MoveIt warns "depth/image_rect_raw and camera_info do not appear to be synchronized" (0 images) | Harmless: with `octomap:=static` depth frames only pass while the octomap refreshes |
+| height box `"source": "default"` | Nothing publishes `/c60000004/vertical_distance` on domain 0: the height sensor or its publisher is off |
 | height box ignores the sensor | `BRIDGE_TOPICS` in beast's `twopc/robot.env`; the `domain_bridge` lines in `run_io.sh` |

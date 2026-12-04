@@ -53,6 +53,15 @@ _twopc_main() {
             echo "two-pc: ROBOT_IP='${ROBOT_IP:-}' in twopc/generated/target.env" >&2; return 1; }
         [[ "${ROBOT_IP}" != "${self}" ]] && peers+=("${ROBOT_IP}")
     fi
+    # TWO_PC_PEERS (2026-12-03): more PCs to talk to, e.g. a third PC that only looks lists the
+    # main PC here as well as the robot, or it sees only the robot's own topics
+    for a in ${TWO_PC_PEERS:-}; do
+        if [[ ! "${a}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+            echo "two-pc: TWO_PC_PEERS: '${a}' is not an IPv4 address" >&2
+            return 1
+        fi
+        [[ " ${peers[*]} " == *" ${a} "* ]] || peers+=("${a}")
+    done
 
     mkdir -p "${_TWOPC_DIR}/generated"
     _twopc_xml "${_TWOPC_DIR}/generated/fastdds_${role}.xml" "${self}" "${peers[@]}"
@@ -72,6 +81,10 @@ _twopc_main() {
         echo "two-pc: main PC on ${NET_IFACE} ${self} -> robot ${ROBOT_ID} at ${ROBOT_IP}" \
              "(${ROBOT_HOST:-?}), ROS domain ${domain}, ${TWO_PC_LINK}"
     fi
+    if [[ -n "${TWO_PC_PEERS:-}" ]]; then
+        echo "two-pc: also talking to ${TWO_PC_PEERS}"
+    fi
+    return 0
 }
 
 # _twopc_xml OUT SELF PEER... : the FastDDS profile (rewritten only when it changes)

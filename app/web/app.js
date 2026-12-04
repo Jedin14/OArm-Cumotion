@@ -778,6 +778,13 @@ function renderPicker(s) {
       ? `<img src="/picker/history/${h.n}.jpg" data-tone="${h.tone}" alt="${h.outcome}" title="${h.time} · ${h.outcome}">`
       : `<span class="nothumb" data-tone="${h.tone}" title="${h.time} · ${h.outcome}"></span>`)).join('');
   }
+  // BARCODE PHOTO: its state, and a link to the last picture
+  const bc = s.barcode || {};
+  const bcLine = $('barcodeLine');
+  const bcHtml = !bc.state || bc.state === 'idle' ? (bc.image ? '<a href="/barcode.jpg" target="_blank">last barcode photo</a>' : '')
+    : `barcode photo: ${esc(bc.message || bc.state)}` + (bc.image ? ` · <a href="/barcode.jpg?${bc.image}" target="_blank">open</a>` : '');
+  if (bcLine.innerHTML !== bcHtml) bcLine.innerHTML = bcHtml;
+  bcLine.dataset.tone = bc.ok === false ? 'bad' : '';
   const last = pk.last;
   setText($('pickerLast'), last && last.time && Date.now() / 1000 - last.time < 30 ? `box picker: ${last.message}` : '');
 
