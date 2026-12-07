@@ -29,6 +29,7 @@
           <span class="chip subtle" id="clickChip" hidden>CLICK ONLY</span>
           <span class="chip subtle" id="fpsChip" title="Colour frames a second from the camera">– fps</span>
           <span class="chip subtle" id="lidarChip" title="The Unitree L2 4D LiDAR. Working: the green walls are off (it sees round the camera's picture). Not working: the walls are used">LIDAR –</span>
+          <span class="chip subtle progress" id="cumotionChip" title="cuMotion, the GPU motion planner (robot/cumotion_status.py)">CUMOTION –</span>
         </div>
         <div class="segmented" role="tablist" aria-label="Picture">
           <button role="tab" data-action="view" data-value="live" id="viewLive">Live</button>
@@ -572,6 +573,7 @@
               <dt>held_object/state</dt><dd id="sysHeld">–</dd>
               <dt>pick_target</dt><dd id="sysTarget">–</dd>
               <dt>camera</dt><dd id="sysCamera">–</dd>
+              <dt>cumotion</dt><dd id="sysCumotion">–</dd>
             </dl>
             <pre class="cli">ros2 topic pub --once /beast_arm/arm_action std_msgs/msg/String "{data: ready_to_pick}"
 ros2 topic pub --once /beast_arm/arm_state/cmd std_msgs/msg/String "{data: pre_pick}"

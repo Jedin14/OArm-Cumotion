@@ -5,6 +5,8 @@
 #   - a file changed on one PC is copied to the other; when both changed it, the newer one wins
 #   - nothing is ever deleted (a file deleted on one PC comes back from the other: delete it on both)
 #   - skipped: twopc/rsync-exclude.txt (Python envs, builds, each PC's own settings, .git, outputs)
+#   - every file it overwrites is kept first in .sync_backup/<date>/ (on that PC)
+#   - git run on this PC (checkout, reset, stash, pull): beast's copy wins next round
 # Git is not touched: stable updates are committed and pushed from beast only.
 #
 #   twopc/sync.sh                # run in a terminal (Ctrl-C stops)
@@ -52,12 +54,42 @@ can't reach ${HOST}:${RPATH} by ssh without a password. Once, on this PC:
 EOF
 }
 
+# Every file a round overwrites is kept first in .sync_backup/<date>/ on the PC it was overwritten on
+backup() { echo --backup "--backup-dir=.sync_backup/$(date +%Y-%m-%d)" "--suffix=.$(date +%H%M%S)"; }
+
+# Git belongs to beast (stable updates are committed there). Git run on THIS PC (checkout, reset,
+# stash, pull) rewrites files with old content and a new time, and "newer wins" would then send
+# that old content to beast: 2026-12-04 12:55 it undid a day's work there. So when this PC's
+# .git/index or HEAD changed since the last round, beast's copy wins for every file that differs.
+# The last git time seen is kept in twopc/generated/ (not synced), so git run while the sync was
+# stopped is caught too; with no record yet (first run), beast wins once.
+GIT_STAMP_FILE="${DIR}/generated/sync_git_stamp"
+git_ran() {
+    local now last
+    [[ -d "${WS}/.git" ]] || return 1
+    now="$(stat -c %Y "${WS}/.git/index" "${WS}/.git/HEAD" 2> /dev/null | sort -n | tail -1)"
+    last="$(cat "${GIT_STAMP_FILE}" 2> /dev/null || true)"
+    [[ "${now}" == "${last}" ]] && return 1
+    mkdir -p "$(dirname "${GIT_STAMP_FILE}")"
+    echo "${now}" > "${GIT_STAMP_FILE}"
+    return 0
+}
+
 # round [extra rsync options...]: beast -> here, then here -> beast
 round() {
     local e="${SSH[*]}" rc=0
-    rsync -au "$@" --exclude-from="${EXCLUDE}" -e "${e}" \
+    # shellcheck disable=SC2046
+    if git_ran; then
+        echo "git ran on this PC: beast's copy wins for every file that differs (git is beast's job;"
+        echo "  this PC's versions are kept in .sync_backup/)"
+        rsync -a --checksum $(backup) "$@" --exclude-from="${EXCLUDE}" -e "${e}" \
+            --out-format='beast -> here  %n  (beast wins: git ran here)' "${HOST}:${RPATH}/" "${WS}/" || rc=$?
+    fi
+    # shellcheck disable=SC2046
+    rsync -au $(backup) "$@" --exclude-from="${EXCLUDE}" -e "${e}" \
         --out-format='beast -> here  %n' "${HOST}:${RPATH}/" "${WS}/" || rc=$?
-    rsync -au "$@" --exclude-from="${EXCLUDE}" -e "${e}" \
+    # shellcheck disable=SC2046
+    rsync -au $(backup) "$@" --exclude-from="${EXCLUDE}" -e "${e}" \
         --out-format='here -> beast  %n' "${WS}/" "${HOST}:${RPATH}/" || rc=$?
     return "${rc}"
 }

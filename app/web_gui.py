@@ -201,6 +201,10 @@ class WebStack(pick_stack.PickStack):
         node.create_subscription(RosString, '/barcode/status', self._on_barcode_status, latched)
         node.create_subscription(RosImage, '/barcode', self._on_barcode_image, QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        # cuMOTION STATUS (2026-12-04): robot/cumotion_status.py (next to cuMotion) says whether
+        # the GPU planner is up, and while it is not, its stage, progress and about how long still
+        self.cumotion = None          # (its last /cumotion/status, time.monotonic() received)
+        node.create_subscription(RosString, '/cumotion/status', self._on_cumotion_status, latched)
         self.error = False
         self.aruco = cv2.aruco.DetectorParameters_create()
         self._found = ((), None)
@@ -662,6 +666,28 @@ class WebStack(pick_stack.PickStack):
         if d.get('state') in ('done', 'failed') and d.get('time') != old_t \
                 and time.time() - float(d.get('time') or 0) < 30:
             self.say(f"BARCODE PHOTO: {d.get('message')}", not d.get('ok'))
+
+    def _on_cumotion_status(self, msg):
+        try:
+            d = json.loads(msg.data)
+        except ValueError:
+            return
+        before = (self.cumotion or ({}, 0))[0].get('state')
+        self.cumotion = (d, time.monotonic())
+        state = d.get('state')
+        if before and state != before and state in ('ready', 'error', 'restarting'):
+            self.say(d.get('message') or f'cuMotion: {state}', state != 'ready')
+
+    def _cumotion_state(self):
+        """cuMotion for the page: the status node's last word, None if it never spoke;
+        stale (older than 5 s): the status node itself is gone."""
+        if not self.cumotion:
+            return None
+        d, t = self.cumotion
+        age = time.monotonic() - t
+        return {k: d.get(k) for k in ('state', 'ok', 'message', 'elapsed_s', 'eta_s', 'progress',
+                                       'expected_s', 'restarts', 'compiling')} | {
+            'age_s': round(age, 1), 'stale': age > 5.0}
 
     def _on_barcode_image(self, msg):
         try:
@@ -2471,6 +2497,7 @@ class WebStack(pick_stack.PickStack):
             'no_base_move': self.no_base_move,
             'base_wait': self.base_wait,
             'lidar': self._lidar_state(),
+            'cumotion': self._cumotion_state(),
             'retry': self.retry['outcome'] if self.retry else None,
             # what the page draws over the picker's picture (box_model/scene); not
             # over the picker's own drawing (V), which has its own

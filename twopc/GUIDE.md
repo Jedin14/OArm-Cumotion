@@ -69,8 +69,11 @@ wired port, 10.71.172.179 now).
    ```
    The same options as before go on the end, for example `twopc/run_io.sh lidar:=off vacuum:=false`.
 
-   Before it starts anything it stops whatever has the D455 open (a teleop or viewer program)
-   and any earlier robot launch on beast (`run_io.sh` or `run_launch_everything.sh`), and says so.
+   Before it starts anything it stops, and says so: any earlier robot launch on beast
+   (`run_io.sh` or `run_launch_everything.sh`), whatever has the D455 open (a teleop or viewer
+   program), and whatever else talks on the arms' CAN buses (an old motor driver, a teleop,
+   `candump`, a test script). The new launch then has the arms and the camera to itself.
+   Restart it only with the arms at rest: stopping the old driver drops their torque.
 
 2. Wait until the terminal shows:
    - `two-pc: receiver c60000001 on wlo1 10.71.172.110, ROS domain 1`
@@ -174,6 +177,12 @@ twopc/check.sh                  # any time: beacon, clocks, nodes, frame rates
   `twopc/run_brain.sh c60000001 lidar:=off` with `twopc/run_io.sh lidar:=off` on beast.
 - Once connected, every new terminal on the main PC that sources `native/setup.bash` talks to
   beast's robot. Terminals opened before connecting don't: open a new one.
+- cuMotion takes a while to start: about 1 minute, and several more the first time on a PC (it
+  builds its CUDA kernels). The GUI's header shows it: `CUMOTION · loading 40% · ~0:42 left`,
+  then `warming up`, then `CUMOTION ✓`. The estimate learns from the earlier starts on that PC
+  (`native/cache/cumotion_starts.json`). Wait for the ✓ before picking.
+- `run_brain.sh` says "the NVIDIA driver and its library differ": the driver was updated and the
+  PC not rebooted. Reboot it (cuMotion and move_group can't start until then).
 
 **To stop:** Ctrl-C the web GUI, then `run_brain.sh`, then `run_io.sh` on beast.
 
@@ -215,8 +224,14 @@ PC to beast (rsync over ssh).
 - **Not synced** ([rsync-exclude.txt](rsync-exclude.txt)): the Python environments and builds,
   `robot.env` / `brain.env` / `generated/`, `.git`, box picker outputs.
 - **Git is separate:** only stable updates go to git, committed and pushed **from beast only**.
-  Don't commit or pull on the main PC. Its files come from the sync, and its own git will show
-  them as changes; that's expected.
+  Don't commit, pull, checkout, reset or stash on the main PC. Its files come from the sync, and
+  its own git will show them as changes; that's expected.
+- **Git run on the main PC anyway:** git rewrites files with old content and a new time, and
+  "newer wins" would send that old content to beast (2026-12-04 it undid a day's work there).
+  So when the main PC's git has run since the last round, beast's copy wins for every file
+  that differs.
+- **Backups:** every file a round overwrites is kept first, on the PC where it was overwritten,
+  in `.sync_backup/<date>/<path>.<time>`.
 
 ### Set it up once (on the main PC)
 
@@ -260,6 +275,11 @@ sync running, beast doesn't need it.
 | MoveIt: "didn't receive robot state with recent timestamp" | The clocks: `check.sh` clock line; both PCs on network time |
 | beast's address changed (DHCP) | Restart `run_brain.sh` (it asks the beacon again) |
 | arms don't come up | The `run_io.sh` terminal on beast: the `[can]` lines and the controller spawner |
+| `run_io.sh`: "the arms (CAN) are in use by other programs: stopping them first" | Normal: another program had a CAN socket open (an old driver, a teleop, `candump`). "still in use" after that: another user's program (`sudo ss -a \| grep -i can`) |
+| GUI header `CUMOTION · loading` / `warming up` | cuMotion is starting; the header shows how far along and about how long. `late` = slower than its earlier starts: watch the `run_brain.sh` terminal |
+| `CUMOTION ✕ · reboot this PC`, or cuMotion: "Unknown CUDA arch (Failed to initialize NVML: Driver/library version mismatch)", move_group: "X_GLXCreateNewContext ... BadValue" | The NVIDIA driver was updated and the main PC not rebooted: reboot it. The first start after that builds cuMotion's kernels (a few minutes) |
+| `CUMOTION · restarting` | cuMotion died (it has, with SIGFPE) and launch brings it back after 4 s. Many restarts: the `run_brain.sh` terminal says why |
+| a change on beast is undone | The sync: `ls .sync_backup/` on beast has the overwritten copy. Was git run on the main PC? |
 | `run_io.sh`: "the D455 is open in other programs: stopping them first" | Normal: it stops whatever holds the camera (12-03: a teleop app in the VNC session) and an earlier robot launch, then starts. "still in use" after that: another user's program (`sudo fuser -v /dev/video*`) |
 | Barcode photo: "the robot is busy" / "no barcode capture is listening" | Only while the robot is idle; the capture node starts with `twopc/run_io.sh` (`barcode:=false` leaves it out) |
 | box picker: "no colour + depth pair in 5 s" | The camera isn't sending pictures: `twopc/check.sh`, and the camera driver's lines in the `run_io.sh` terminal |

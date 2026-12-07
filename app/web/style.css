@@ -139,6 +139,12 @@ kbd {
 }
 .chip.subtle { color: var(--text-2); }
 .chip.warn { background: color-mix(in srgb, var(--bad) 22%, transparent); color: var(--bad); }
+/* a chip with a progress fill (cuMotion starting): --fill 0..100% */
+.chip.progress.busy {
+  color: #8ab4ff;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 38%, transparent) var(--fill, 0%),
+                              color-mix(in srgb, var(--accent) 12%, transparent) var(--fill, 0%));
+}
 .chip.state[data-tone="ok"] { background: color-mix(in srgb, var(--good) 20%, transparent); color: var(--good); }
 .chip.state[data-tone="busy"] { background: color-mix(in srgb, var(--accent) 22%, transparent); color: #8ab4ff; }
 .chip.state[data-tone="warn"] { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); }

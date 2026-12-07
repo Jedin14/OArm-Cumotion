@@ -48,3 +48,6 @@ old_version/container/install/
 
 # the box picker's own outputs: pick_loop sessions, the GUI's snapshots and flag photos
 box_picker/src/outputs/
+
+# twopc/sync.sh: the files it overwrote, per PC
+/.sync_backup/

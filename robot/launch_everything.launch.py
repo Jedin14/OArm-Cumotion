@@ -366,6 +366,12 @@ def generate_launch_description():
         OpaqueFunction(function=can_up),
         demo_launch,
         cumotion_node,
+        # is cuMotion up yet, how far along, how long still (/cumotion/status, for the web GUI)
+        ExecuteProcess(
+            cmd=['python3', '/workspaces/isaac_ros-dev/robot/cumotion_status.py'],
+            output='screen', additional_env={'PYTHONUNBUFFERED': '1'},
+            name='cumotion_status', respawn=True, respawn_delay=2.0,
+        ),
         # the boot walk waits for the LiDAR and a filled octomap before anything moves
         # (boot_pre_pick.py); with lidar:=off, for the camera's map alone
         ExecuteProcess(

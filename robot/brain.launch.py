@@ -10,6 +10,7 @@
                     robot/sensor_align.py calibrated it)
   the scene         robot/camera_guard.py, robot/height_box.py, the 'level' frame
   the boot walk     robot/boot_pre_pick.py (waits for the LiDAR and a filled octomap)
+  cuMotion status   robot/cumotion_status.py: loading / warming up / ready, with an estimate
 
 Start the receiver first (twopc/run_io.sh there), then on this PC:
 
@@ -148,6 +149,8 @@ def generate_launch_description():
 
         OpaqueFunction(function=planning),
         OpaqueFunction(function=sensors),
+        # is cuMotion up yet, how far along, how long still (/cumotion/status, for the web GUI)
+        py('robot/cumotion_status.py', name='cumotion_status'),
         py('robot/camera_guard.py', name='camera_guard', condition=on('camera_guard')),
         py('robot/height_box.py', name='height_box', condition=on('height_box')),
         # 'level': RViz's frame with gravity straight down; nothing plans in it

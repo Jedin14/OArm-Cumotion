@@ -23,6 +23,9 @@
 /twopc/brain.env
 /twopc/generated/
 
+# the files the sync overwrote (twopc/sync.sh keeps them here)
+/.sync_backup/
+
 # each PC's own git history (use git or rsync to sync, not both at once)
 /.git/
 

@@ -7,6 +7,9 @@
 #   twopc/run_io.sh
 #   twopc/run_io.sh lidar:=off vacuum:=false
 #   twopc/run_io.sh fake:=true camera:=false lidar:=off vacuum:=false    # no hardware
+#
+# Before it starts, it stops: an earlier robot launch here, anything else with the D455 open, and
+# anything else on the arms' CAN buses (it prints what it stopped).
 set -eo pipefail
 DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 WS="$(cd "${DIR}/.." && pwd)"
@@ -95,6 +98,59 @@ if [[ " $* " != *" camera:=false "* ]]; then
             exit 1
         fi
         echo "  the D455 is free"
+    fi
+fi
+
+# The arms are ours too: anything else talking on the CAN buses is stopped first (an old motor
+# driver, the teleop, candump, a test script). Found by its sockets: Linux names a socket's protocol
+# (getxattr system.sockprotoname), and every program that drives or listens to the motors holds a
+# CAN_RAW (or CAN_BCM / CAN_ISOTP / CAN_J1939) socket, whatever it is called.
+can_holders() {
+    /usr/bin/python3 - "$$" << 'PY'
+import os, sys
+me = {sys.argv[1], str(os.getpid()), str(os.getppid())}
+for pid in os.listdir('/proc'):
+    if not pid.isdigit() or pid in me:
+        continue
+    try:
+        fds = os.listdir(f'/proc/{pid}/fd')
+    except OSError:
+        continue                                # another user's process, or gone
+    for fd in fds:
+        path = f'/proc/{pid}/fd/{fd}'
+        try:
+            if not os.readlink(path).startswith('socket:'):
+                continue
+            if os.getxattr(path, 'system.sockprotoname').decode().strip('\0').startswith('CAN'):
+                print(pid)
+                break
+        except OSError:
+            pass
+PY
+}
+if [[ " $* " != *" fake:=true "* ]]; then
+    pids="$(can_holders)"
+    if [[ -n "${pids}" ]]; then
+        echo "the arms (CAN) are in use by other programs: stopping them first"
+        for pid in ${pids}; do
+            echo "  pid ${pid}: $(ps -o args= -p "${pid}" | cut -c1-110)"
+        done
+        kill ${pids} 2> /dev/null || true
+        for _ in $(seq 1 25); do                    # up to 5 s to close
+            [[ -z "$(can_holders)" ]] && break
+            sleep 0.2
+        done
+        left="$(can_holders)"
+        if [[ -n "${left}" ]]; then
+            echo "  still running after 5 s: kill -9 ${left}"
+            kill -9 ${left} 2> /dev/null || true
+            sleep 1
+        fi
+        if [[ -n "$(can_holders)" ]]; then
+            echo "error: the CAN buses are still in use (another user's program? sudo ss -a | grep -i can)" >&2
+            exit 1
+        fi
+        echo "  the arms are free"
     fi
 fi
 exec ros2 launch "${WS}/robot/io.launch.py" "$@"

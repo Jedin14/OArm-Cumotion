@@ -281,6 +281,37 @@ function render(s) {
       + (ld.lean_deg != null ? ` (tilted ${Math.round(ld.lean_deg)}°). ` : '. ')
       + (ld.walls_off ? 'The green walls are off.' : 'The walls go off at the next capture.')
     : `The 4D LiDAR is not working (${ld.why || 'no word for ' + ld.age_s + ' s'}): the green walls are used.`;
+  // cuMotion, the GPU planner (robot/cumotion_status.py): its stage while it starts, how far
+  // along and about how long still; a green-ish fill shows the progress
+  const cm = s.cumotion;
+  const cc = $('cumotionChip');
+  const mmss = (v) => { const r = Math.round(v); return `${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`; };
+  const stage = { compiling: 'building', loading: 'loading', warming_up: 'warming up',
+    restarting: 'restarting', not_started: 'not running', error: 'error' };
+  let ct = 'CUMOTION –', cTitle = 'No word from robot/cumotion_status.py (started by the planning launch)';
+  let cWarn = false, cBusy = false, cFill = null;
+  if (cm && cm.stale) {
+    ct = 'CUMOTION ?'; cTitle = `No word from robot/cumotion_status.py for ${Math.round(cm.age_s)} s`;
+  } else if (cm && cm.state === 'ready') {
+    ct = 'CUMOTION ✓'; cTitle = cm.message || 'cuMotion is ready';
+  } else if (cm) {
+    const name = stage[cm.state] || cm.state;
+    const late = cm.elapsed_s != null && cm.eta_s == null && cm.expected_s != null;
+    ct = `CUMOTION · ${name}` + (cm.elapsed_s != null
+      ? (late ? ` ${mmss(cm.elapsed_s)} · late` : ` ${Math.round(100 * (cm.progress || 0))}% · ~${mmss(cm.eta_s || 0)} left`)
+      : '');
+    if (cm.state === 'error') ct = /reboot/i.test(cm.message || '') ? 'CUMOTION ✕ · reboot this PC' : 'CUMOTION ✕';
+    cTitle = cm.message || name;
+    cWarn = ['error', 'restarting', 'not_started'].includes(cm.state);
+    cBusy = !cWarn;
+    if (cBusy && cm.progress != null) cFill = Math.round(100 * cm.progress);
+  }
+  setText(cc, ct);
+  cc.title = cTitle;
+  cc.classList.toggle('warn', cWarn);
+  cc.classList.toggle('busy', cBusy);
+  cc.style.setProperty('--fill', cFill == null ? '0%' : `${cFill}%`);
+  setText($('sysCumotion'), cm ? (cm.stale ? 'status node silent' : cm.message || cm.state) : '–');
   setText($('approachChip'), s.top_down ? 'TOP DOWN' : 'FRONT');
   $('haltChip').hidden = !s.halted;
   $('clickChip').hidden = !s.click_only;
