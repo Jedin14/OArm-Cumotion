@@ -192,9 +192,12 @@ class App(TouchMixin, CameraCalibrationMixin, ModesMixin, ArmCalMixin, BoxCalMix
             try:
                 work()
             except MoveGroupDown:
-                self.say('move_group stopped answering -- it crashed (grep "process has died" '
-                         '~/.ros/log/latest/launch.log). It respawns in a few seconds; then '
-                         'RECAPTURE (its octomap is gone) and try again.', True)
+                # (Humble has no ~/.ros/log/latest: the newest launch log that started move_group)
+                self.say('move_group stopped answering -- it crashed or is restarting (why: '
+                         'grep -n "process has died" $(ls -t $(grep -l move_group '
+                         '~/.ros/log/*/launch.log) | head -1), on the PC that runs MoveIt). '
+                         'It respawns in a few seconds; then RECAPTURE (its octomap is gone) and '
+                         'try again.', True)
             except Exception as exc:                 # noqa: BLE001 - shown in the window
                 self.say(f'error: {exc}', True)
             finally:

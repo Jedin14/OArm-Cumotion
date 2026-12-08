@@ -709,3 +709,13 @@ kbd {
 .ac-legend span { display: inline-flex; align-items: center; gap: 4px; }
 .ac-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 .ac-legend .ac-shape { margin-left: auto; }
+
+/* the lift (robot/lift_node.py, 2026-12-08) */
+.lift-read { display: flex; gap: 18px; margin: 6px 0 4px; }
+.lift-read span { display: flex; flex-direction: column; }
+.lift-read small { color: var(--text-2); font-size: 11px; }
+.lift-read b { font-variant-numeric: tabular-nums; }
+.lift-bar { height: 6px; border-radius: 3px; overflow: hidden; margin: 4px 0 8px;
+  background: color-mix(in srgb, var(--text-2) 25%, transparent); }
+.lift-bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.2s; }
+.lift-jog .btn { touch-action: none; user-select: none; -webkit-user-select: none; }

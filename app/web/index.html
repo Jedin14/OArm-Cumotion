@@ -29,6 +29,7 @@
           <span class="chip subtle" id="clickChip" hidden>CLICK ONLY</span>
           <span class="chip subtle" id="fpsChip" title="Colour frames a second from the camera">– fps</span>
           <span class="chip subtle" id="lidarChip" title="The Unitree L2 4D LiDAR. Working: the green walls are off (it sees round the camera's picture). Not working: the walls are used">LIDAR –</span>
+          <span class="chip subtle" id="liftChip" title="The lift's height laser (robot/lift_node.py): the box under the arms in the planning scene follows it">LIFT –</span>
           <span class="chip subtle progress" id="cumotionChip" title="cuMotion, the GPU motion planner (robot/cumotion_status.py)">CUMOTION –</span>
         </div>
         <div class="segmented" role="tablist" aria-label="Picture">
@@ -459,6 +460,31 @@
               <button data-action="vacuum" data-value="off" id="vacOff" aria-pressed="true" title="Switch the vacuum off: a box on the cup drops">Off</button>
             </div>
             <div class="hint" id="vacStatus">–</div>
+          </div>
+
+          <!-- THE LIFT (2026-12-08): robot/lift_node.py on the receiver; hold to move -->
+          <div class="card advanced" id="liftCard">
+            <div class="card-row">
+              <span class="label">Lift</span>
+              <span class="badge" id="liftBadge" data-tone="idle">–</span>
+            </div>
+            <div class="lift-read">
+              <span><small>height</small><b id="liftHeight">–</b></span>
+              <span><small>laser</small><b id="liftLaser">–</b></span>
+              <span><small>servo</small><b id="liftServo">–</b></span>
+            </div>
+            <div class="lift-bar" aria-hidden="true"><div id="liftBarFill"></div></div>
+            <div class="actions lift-jog">
+              <button type="button" class="btn" id="liftUp" title="Hold to raise the lift; it stops when you let go (or at the top)">▲ Up</button>
+              <button type="button" class="btn" id="liftDown" title="Hold to lower the lift; it stops when you let go (or at the bottom)">▼ Down</button>
+            </div>
+            <div class="segmented wide" role="radiogroup" aria-label="Lift speed" id="liftSpeeds">
+              <button type="button" class="local" data-liftspeed="2" aria-pressed="false" title="2 mm/s">2</button>
+              <button type="button" class="local" data-liftspeed="5" aria-pressed="true" title="5 mm/s">5</button>
+              <button type="button" class="local" data-liftspeed="10" aria-pressed="false" title="10 mm/s">10</button>
+              <button type="button" class="local" data-liftspeed="20" aria-pressed="false" title="20 mm/s">20 mm/s</button>
+            </div>
+            <div class="hint" id="liftStatus">–</div>
           </div>
 
           <div class="card advanced" id="clickMoveCard">

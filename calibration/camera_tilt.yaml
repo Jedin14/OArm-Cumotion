@@ -2,8 +2,8 @@
 # (x right, y down, z forward): the box picker's tilt while the accelerometer
 # is off. Written by box_model_node.py.
 up:
-- 0.00681
-- -0.99543
-- -0.09528
-tilt_deg: 5.47
-when: 2026-12-03 16:44
+- 0.00737
+- -0.99482
+- -0.10138
+tilt_deg: 5.82
+when: 2026-12-08 10:50

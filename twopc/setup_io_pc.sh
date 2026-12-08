@@ -20,7 +20,7 @@ sudo apt-get update
 sudo apt-get install -y \
     ros-humble-ros2-control ros-humble-ros2-controllers ros-humble-xacro \
     ros-humble-kdl-parser ros-humble-realsense2-camera ros-humble-realsense2-description \
-    python3-colcon-common-extensions python3-serial python3-opencv python3-numpy \
+    python3-colcon-common-extensions python3-serial python3-can python3-opencv python3-numpy \
     can-utils rsync curl iw
 
 step "/workspaces/isaac_ros-dev -> ${WS} (the URDF names the motors' gains files by it)"

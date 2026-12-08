@@ -8,6 +8,10 @@
   the beacon    robot/robot_beacon.py: UDP 47600, answers "who is <ROBOT_ID>?" so the main PC
                 finds this PC; this robot's ROS traffic is in its own domain (ROS_DOMAIN_ID)
   domain 0      robot/domain_bridge.py: BRIDGE_TOPICS (the height sensor) from domain 0 into it
+  the lift      robot/lift_node.py (2026-12-08): its LDK40 laser -> /c60000004/vertical_distance
+                straight in this robot's domain (then never bridged: one source), its servo jogged
+                by /lift/jog (the web GUI), /lift/status. lift:=off: none (the bridge then
+                carries the height sensor from domain 0 as before)
 
 It plans nothing, sees nothing and decides nothing: the main PC (robot/brain.launch.py) sends the
 trajectories, the vacuum on/off and the camera resets; this PC carries them out and publishes what
@@ -39,6 +43,7 @@ import bringup_common as common          # noqa: E402
 
 WS = common.WS
 PY_ENV = {'PYTHONUNBUFFERED': '1'}
+LIFT_TOPIC = '/c60000004/vertical_distance'   # robot/lift_node.py's laser (robot/height_box.py's x)
 
 # the camera's big pictures, renamed so nothing on the main PC pulls them raw by accident: the
 # main PC takes them through robot/net_relay.py (cable) or robot/net_image.py (Wi-Fi)
@@ -137,6 +142,10 @@ def network(context):
              '--port', env('BEACON_PORT', '47600')],
         output='screen', additional_env=PY_ENV, name='robot_beacon', respawn=True, respawn_delay=2.0)]
     topics = env('BRIDGE_TOPICS', '').split()
+    if not common.is_off(context.launch_configurations.get('lift', 'off')) and LIFT_TOPIC in topics:
+        # the lift node publishes it in this domain itself: a bridged copy would be a second source
+        topics = [t for t in topics if t != LIFT_TOPIC]
+        print(f'[io] {LIFT_TOPIC}: from robot/lift_node.py, not bridged (lift:=off bridges it)')
     if topics and domain != '0':
         bridge_env = dict(PY_ENV)
         profile = os.path.join(WS, 'twopc', 'generated', 'fastdds_io_bridge.xml')
@@ -204,6 +213,14 @@ def generate_launch_description():
         DeclareLaunchArgument('vacuum', default_value='true'),
         DeclareLaunchArgument('vacuum_port', default_value='/dev/serial/by-id/'
                               'usb-Espressif_USB_JTAG_serial_debug_unit_34:CD:B0:16:1D:30-if00'),
+        DeclareLaunchArgument('lift', default_value='on',
+                              description='robot/lift_node.py: the lift laser + servo jog (off: none)'),
+        DeclareLaunchArgument('lift_port', default_value='/dev/serial/by-id/'
+                              'usb-1a86_USB_Serial-if00-port0',
+                              description="the LDK40 laser's serial port"),
+        DeclareLaunchArgument('lift_can', default_value='can2',
+                              description="the lift servo's CAN interface (500 kbit/s; slcand on "
+                                          'the bench\'s USB-CAN adapter)'),
 
         OpaqueFunction(function=arms),
         camera,
@@ -239,4 +256,16 @@ def generate_launch_description():
             output='screen', additional_env=PY_ENV, name='vacuum_bridge',
             respawn=True, respawn_delay=2.0,
             condition=IfCondition(LaunchConfiguration('vacuum'))),
+        # THE LIFT (2026-12-08): reconnects to the laser / the CAN bus by itself; the servo is
+        # energised only at the first jog
+        ExecuteProcess(
+            cmd=['python3', os.path.join(WS, 'robot', 'lift_node.py'), '--ros-args',
+                 '-p', ['serial_port:=', LaunchConfiguration('lift_port')],
+                 '-p', ['can_interface:=', LaunchConfiguration('lift_can')],
+                 '-p', f'distance_topic:={LIFT_TOPIC}'],
+            output='screen', additional_env=PY_ENV, name='lift_node',
+            respawn=True, respawn_delay=2.0,
+            condition=IfCondition(PythonExpression([
+                "'", LaunchConfiguration('lift'),
+                "'.strip().lower() not in ('off', 'false', '0', 'no', 'none', '')"]))),
     ])

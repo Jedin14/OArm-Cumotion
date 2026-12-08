@@ -477,6 +477,9 @@ function render(s) {
     ? `${s.vacuum ? 'On' : 'Off'} · the ESP32 bridge is listening. A pick switches it by itself: on at the press, off at the drop.`
     : 'No bridge is listening on /beast_arm/vacuum (terminal 1 starts it): these buttons switch nothing.');
 
+  // the lift: its header chip and its card
+  renderLift(s);
+
   // system
   setText($('sysState'), s.arm_state);
   setText($('sysPhase'), s.phase || 'idle');
@@ -1251,3 +1254,124 @@ try {                                    // the last typed target, in this brows
     if (last.arm) setManualArm(last.arm);
   }
 } catch (_) {}
+
+// -- the lift (robot/lift_node.py, 2026-12-08) -------------------------------------
+// Hold ▲ / ▼: lift_jog goes out every 150 ms while held and once with dir 0 at the
+// release; the lift node stops by itself 0.5 s after the last one (a closed page, a
+// dropped connection). Not through post(): a held button would toast every 150 ms.
+let liftDir = 0;
+let liftTimer = null;
+let liftSpeed = 5;                       // mm/s
+try {
+  const v = Number(localStorage.getItem('liftSpeed'));
+  if ([2, 5, 10, 20].includes(v)) liftSpeed = v;
+} catch (_) {}
+
+function liftSend() {
+  fetch('/api/action', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'lift_jog', dir: liftDir, speed_mm_s: liftSpeed }),
+  }).catch(() => {});
+}
+function liftHold(dir) {
+  if (liftDir === dir) return;
+  liftDir = dir;
+  liftSend();
+  clearInterval(liftTimer);
+  liftTimer = setInterval(liftSend, 150);
+}
+function liftRelease() {
+  if (!liftDir && !liftTimer) return;
+  liftDir = 0;
+  clearInterval(liftTimer);
+  liftTimer = null;
+  liftSend();
+}
+[['liftUp', 1], ['liftDown', -1]].forEach(([id, dir]) => {
+  const b = $(id);
+  if (!b) return;
+  b.addEventListener('pointerdown', (e) => {
+    if (b.disabled || e.button !== 0) return;
+    e.preventDefault();
+    try { b.setPointerCapture(e.pointerId); } catch (_) {}
+    liftHold(dir);
+  });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((ev) => b.addEventListener(ev, liftRelease));
+  b.addEventListener('contextmenu', (e) => e.preventDefault());     // a long touch
+});
+window.addEventListener('blur', liftRelease);
+document.addEventListener('visibilitychange', () => { if (document.hidden) liftRelease(); });
+
+function renderLiftSpeed() {
+  document.querySelectorAll('[data-liftspeed]').forEach((b) => setPressed(b, Number(b.dataset.liftspeed) === liftSpeed));
+}
+document.querySelectorAll('[data-liftspeed]').forEach((b) => b.addEventListener('click', () => {
+  liftSpeed = Number(b.dataset.liftspeed);
+  try { localStorage.setItem('liftSpeed', String(liftSpeed)); } catch (_) {}
+  renderLiftSpeed();
+}));
+renderLiftSpeed();
+
+function renderLift(s) {
+  const l = s.lift;
+  const stale = !!l && l.age_s > 3;
+  const live = !!l && !stale;
+  const laser = live ? (l.laser || {}) : {};
+  const servo = live ? (l.servo || {}) : {};
+  const laserOk = !!laser.connected;
+  const cm = (m) => (m == null ? '–' : `${(100 * m).toFixed(1)} cm`);
+  const laserWhy = { no_port: 'disconnected', no_reply: 'no reply', no_target: 'no target' }[laser.state] || 'disconnected';
+
+  // the header chip
+  const chip = $('liftChip');
+  setText(chip, !l ? 'LIFT –' : stale ? 'LIFT ✕ · no word' : laserOk ? `LIFT ${cm(laser.height_m)}` : `LIFT ✕ · laser ${laserWhy}`);
+  chip.classList.toggle('warn', !!l && (stale || !laserOk));
+  chip.title = !l ? 'No word from robot/lift_node.py (the io launch with lift:=off, or not started)'
+    : stale ? `No word from the lift node for ${l.age_s} s`
+      : laserOk ? `The lift is ${cm(laser.height_m)} above the bottom (the laser reads ${cm(laser.distance_m)}): the box under the arms follows it`
+        : `The lift's laser is ${laserWhy}: the box under the arms is at its default height`;
+
+  // the card
+  let tone = 'ok';
+  let label = 'ready';
+  if (!l) { tone = 'idle'; label = 'not running'; }
+  else if (stale) { tone = 'bad'; label = 'no word'; }
+  else if (!laserOk) { tone = 'bad'; label = 'laser disconnected'; }
+  else if (l.moving) { tone = 'busy'; label = l.moving > 0 ? 'moving up' : 'moving down'; }
+  else if (servo.enabling) { tone = 'busy'; label = 'enabling servo'; }
+  else if (!servo.connected) { tone = 'edge'; label = 'servo disconnected'; }
+  else if (l.limit) { tone = 'edge'; label = `at the ${l.limit}`; }
+  const badge = $('liftBadge');
+  badge.dataset.tone = tone;
+  setText(badge, label);
+  setText($('liftHeight'), laserOk ? cm(laser.height_m) : '–');
+  setText($('liftLaser'), !live ? '–' : laserOk ? cm(laser.distance_m) : laserWhy);
+  setText($('liftServo'), !live ? '–' : !servo.connected ? 'disconnected' : servo.enabling ? 'enabling' : servo.enabled ? 'enabled' : 'off');
+  const frac = laserOk && l.travel_m ? Math.max(0, Math.min(1, laser.height_m / l.travel_m)) : 0;
+  $('liftBarFill').style.width = `${(100 * frac).toFixed(1)}%`;
+
+  const canMove = live && laserOk && !!servo.connected && !servo.enabling;
+  const upOff = !canMove || l.limit === 'top';
+  const downOff = !canMove || l.limit === 'bottom';
+  if ((liftDir > 0 && upOff) || (liftDir < 0 && downOff)) liftRelease();
+  $('liftUp').disabled = upOff && liftDir <= 0;
+  $('liftDown').disabled = downOff && liftDir >= 0;
+
+  let text;
+  if (!l) text = 'No word from robot/lift_node.py: the io launch starts it (lift:=off: none).';
+  else if (stale) text = `No word from the lift node for ${l.age_s} s.`;
+  else if (!laserOk) {
+    text = laser.state === 'no_port' ? `Laser disconnected: ${laser.port} cannot be opened.`
+      : laser.state === 'no_target' ? 'The laser answers but sees no target (out of range, or a weak return).'
+        : `The laser's port (${laser.port}) is open but it does not answer.`;
+    text += ' Not moving; the box under the arms is at its default height.';
+  } else if (!servo.connected) {
+    text = `Servo disconnected: no heartbeat from node ${servo.node} on ${servo.can}${servo.error ? ` (${servo.error})` : ''}. The box under the arms still follows the laser.`;
+  } else if (l.note) text = l.note;
+  else if (servo.enabling) text = 'Enabling the servo (~4 s)…';
+  else text = `Hold ▲ / ▼ to move; it stops when you let go. ${liftSpeed} mm/s (2 mm/s near the ends).`
+    + (servo.enabled ? '' : ' The first press enables the servo (~4 s).');
+  const hint = $('liftStatus');
+  hint.classList.toggle('warn', !l || stale || !laserOk || !servo.connected || !!l.note);
+  setText(hint, text);
+}

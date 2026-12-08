@@ -66,8 +66,10 @@ _twopc_main() {
     mkdir -p "${_TWOPC_DIR}/generated"
     _twopc_xml "${_TWOPC_DIR}/generated/fastdds_${role}.xml" "${self}" "${peers[@]}"
     if [[ "${role}" == io ]]; then
-        # the domain bridge also listens to domain 0's devices, which announce by multicast
-        _twopc_xml "${_TWOPC_DIR}/generated/fastdds_io_bridge.xml" "${self}" "${peers[@]}" 239.255.0.1
+        # the domain bridge also listens to domain 0's devices, which announce by multicast -- on
+        # every network of this PC, not only NET_IFACE (2026-12-08: the lift teleop on this PC
+        # itself, with a cable plugged in as the default route, was never heard on the Wi-Fi)
+        _twopc_xml "${_TWOPC_DIR}/generated/fastdds_io_bridge.xml" "*" "${peers[@]}" 239.255.0.1
     fi
 
     export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
@@ -87,13 +89,17 @@ _twopc_main() {
     return 0
 }
 
-# _twopc_xml OUT SELF PEER... : the FastDDS profile (rewritten only when it changes)
+# _twopc_xml OUT SELF PEER... : the FastDDS profile (rewritten only when it changes); SELF "*":
+# every network of this PC (no interface whitelist)
 _twopc_xml() {
-    local out="$1" self="$2" tmp p locs=""
+    local out="$1" self="$2" tmp p locs="" white=""
     shift 2
     for p in "$@"; do
         locs+="            <locator><udpv4><address>${p}</address></udpv4></locator>"$'\n'
     done
+    if [[ "${self}" != "*" ]]; then
+        white="        <interfaceWhiteList>"$'\n'"          <address>${self}</address>"$'\n'"        </interfaceWhiteList>"$'\n'
+    fi
     tmp="$(mktemp "${out}.XXXXXX")"
     cat > "${tmp}" <<EOF
 <?xml version="1.0" encoding="UTF-8" ?>
@@ -112,10 +118,7 @@ _twopc_xml() {
         <sendBufferSize>8388608</sendBufferSize>
         <receiveBufferSize>8388608</receiveBufferSize>
         <maxInitialPeersRange>64</maxInitialPeersRange>
-        <interfaceWhiteList>
-          <address>${self}</address>
-        </interfaceWhiteList>
-      </transport_descriptor>
+${white}      </transport_descriptor>
     </transport_descriptors>
     <participant profile_name="two_pc" is_default_profile="true">
       <rtps>

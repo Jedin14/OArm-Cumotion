@@ -205,6 +205,13 @@ class WebStack(pick_stack.PickStack):
         # the GPU planner is up, and while it is not, its stage, progress and about how long still
         self.cumotion = None          # (its last /cumotion/status, time.monotonic() received)
         node.create_subscription(RosString, '/cumotion/status', self._on_cumotion_status, latched)
+        # THE LIFT (2026-12-08): robot/lift_node.py on the receiver -- its laser (the height box's
+        # x) and its servo. The page's hold buttons send /lift/jog (m/s, + up) over and over
+        # while held; the node stops by itself 0.5 s after the last one
+        from std_msgs.msg import Float32 as RosFloat32
+        self.lift = None              # (its last /lift/status, time.monotonic() received)
+        self.lift_pub = node.create_publisher(RosFloat32, '/lift/jog', 10)
+        node.create_subscription(RosString, '/lift/status', self._on_lift_status, 10)
         self.error = False
         self.aruco = cv2.aruco.DetectorParameters_create()
         self._found = ((), None)
@@ -231,7 +238,12 @@ class WebStack(pick_stack.PickStack):
         """One button. Returns (ok, message) for the page's toast."""
         motion = {'move', 'pick', 'return', 'navigation', 'pre_pick', 'cal_arms', 'calibrate',
                   'ready_to_pick', 'detect', 'recapture', 'overlay', 'manual_target', 'pick_all'}
+        if name == 'lift_jog':
+            # held ▲ / ▼ on the page: sent ~7 times a second while held, dir 0 at the release.
+            # Not a motion of the arms: allowed at any time, also mid-pick
+            return self.lift_jog(data)
         if name == 'stop':
+            self.lift_stop()
             self.node.stop_motion()
             self.abort.set()
             if self.calibrating or self.teaching:
@@ -677,6 +689,41 @@ class WebStack(pick_stack.PickStack):
         state = d.get('state')
         if before and state != before and state in ('ready', 'error', 'restarting'):
             self.say(d.get('message') or f'cuMotion: {state}', state != 'ready')
+
+    def _on_lift_status(self, msg):
+        try:
+            self.lift = (json.loads(msg.data), time.monotonic())
+        except ValueError:
+            pass
+
+    LIFT_MAX_MM_S = 20.0              # robot/lift_node.py's max_speed_mps, the page's top speed
+
+    def lift_jog(self, data):
+        try:
+            direction = int(data.get('dir', 0))
+            speed = float(data.get('speed_mm_s', 5.0))
+        except (TypeError, ValueError):
+            return False, 'lift: dir and speed_mm_s are numbers'
+        direction = (direction > 0) - (direction < 0)
+        speed = max(0.0, min(speed, self.LIFT_MAX_MM_S))
+        from std_msgs.msg import Float32 as RosFloat32
+        self.lift_pub.publish(RosFloat32(data=direction * speed / 1000.0))
+        if direction and not self.lift_pub.get_subscription_count():
+            return True, 'lift: nobody listens on /lift/jog (robot/lift_node.py not running?)'
+        return True, 'lift ' + ('up' if direction > 0 else 'down' if direction < 0 else 'stopped')
+
+    def lift_stop(self):
+        from std_msgs.msg import Float32 as RosFloat32
+        self.lift_pub.publish(RosFloat32(data=0.0))
+
+    def _lift_state(self):
+        """The lift for the page: lift_node's last word, with how old it is; None if it never
+        spoke (lift_node not running / not reachable)."""
+        if not self.lift:
+            return None
+        d, t = self.lift
+        return dict(d, age_s=round(time.monotonic() - t, 1),
+                    listening=self.lift_pub.get_subscription_count() > 0)
 
     def _cumotion_state(self):
         """cuMotion for the page: the status node's last word, None if it never spoke;
@@ -2497,6 +2544,7 @@ class WebStack(pick_stack.PickStack):
             'no_base_move': self.no_base_move,
             'base_wait': self.base_wait,
             'lidar': self._lidar_state(),
+            'lift': self._lift_state(),
             'cumotion': self._cumotion_state(),
             'retry': self.retry['outcome'] if self.retry else None,
             # what the page draws over the picker's picture (box_model/scene); not
