@@ -9005,3 +9005,35 @@ samples:
     model: '2026-11-24T19:12:26'
   n_depth: 874
   width_mm: 34.4
+- arm: left
+  mode: level
+  point:
+  - 0.4225
+  - 0.2416
+  - 0.4402
+  correction:
+  - -0.00074
+  - -0.00927
+  - -0.017
+  dirs:
+  - - -0.038
+    - -0.4784
+    - -0.8773
+  how: colour
+  at: 5 cm short
+  when: '2026-12-08T13:36:27'
+  fp:
+    hand_mount:
+    - 0.0
+    - -0.0
+    - 0.1501
+    masses:
+      link7: 0.001
+      hand: 0.2431
+    tool: 0.02275
+    tip_offset: 0.03815
+    camera: 'current (V16): <origin xyz="0.01587 0.03200 0.55557" rpy="0.01815 0.04926
+      -0.01908"/>'
+    model: '2026-11-24T19:12:26'
+  n_depth: 0
+  width_mm: 27.1

@@ -1339,14 +1339,16 @@ function renderLift(s) {
   else if (!laserOk) { tone = 'bad'; label = 'laser disconnected'; }
   else if (l.moving) { tone = 'busy'; label = l.moving > 0 ? 'moving up' : 'moving down'; }
   else if (servo.enabling) { tone = 'busy'; label = 'enabling servo'; }
-  else if (!servo.connected) { tone = 'edge'; label = 'servo disconnected'; }
+  // no heartbeat but the CAN adapter is fine: the drive is unpowered (or its cable is out) --
+  // the readings come from the laser and do not need it, so this is "off", not a fault
+  else if (!servo.connected) { tone = servo.error ? 'edge' : 'idle'; label = servo.error ? 'CAN adapter missing' : 'servo off'; }
   else if (l.limit) { tone = 'edge'; label = `at the ${l.limit}`; }
   const badge = $('liftBadge');
   badge.dataset.tone = tone;
   setText(badge, label);
   setText($('liftHeight'), laserOk ? cm(laser.height_m) : '–');
   setText($('liftLaser'), !live ? '–' : laserOk ? cm(laser.distance_m) : laserWhy);
-  setText($('liftServo'), !live ? '–' : !servo.connected ? 'disconnected' : servo.enabling ? 'enabling' : servo.enabled ? 'enabled' : 'off');
+  setText($('liftServo'), !live ? '–' : !servo.connected ? (servo.error ? 'no CAN' : 'no power') : servo.enabling ? 'enabling' : servo.enabled ? 'enabled' : 'off');
   const frac = laserOk && l.travel_m ? Math.max(0, Math.min(1, laser.height_m / l.travel_m)) : 0;
   $('liftBarFill').style.width = `${(100 * frac).toFixed(1)}%`;
 
@@ -1366,12 +1368,14 @@ function renderLift(s) {
         : `The laser's port (${laser.port}) is open but it does not answer.`;
     text += ' Not moving; the box under the arms is at its default height.';
   } else if (!servo.connected) {
-    text = `Servo disconnected: no heartbeat from node ${servo.node} on ${servo.can}${servo.error ? ` (${servo.error})` : ''}. The box under the arms still follows the laser.`;
+    text = servo.error
+      ? `The servo's CAN adapter (${servo.can}) cannot be opened (${servo.error}). The height and laser still read; the box under the arms follows the laser.`
+      : `Servo off: the drive (node ${servo.node} on ${servo.can}) is silent -- no power to it, or its CAN cable is out. The height and laser readings do not need it, and the box under the arms follows the laser. ▲ / ▼ work once the drive has power (it shows up within a second).`;
   } else if (l.note) text = l.note;
   else if (servo.enabling) text = 'Enabling the servo (~4 s)…';
   else text = `Hold ▲ / ▼ to move; it stops when you let go. ${liftSpeed} mm/s (2 mm/s near the ends).`
     + (servo.enabled ? '' : ' The first press enables the servo (~4 s).');
   const hint = $('liftStatus');
-  hint.classList.toggle('warn', !l || stale || !laserOk || !servo.connected || !!l.note);
+  hint.classList.toggle('warn', !l || stale || !laserOk || !!servo.error || !!l.note);
   setText(hint, text);
 }
