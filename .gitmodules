@@ -1,0 +1,4 @@
+[submodule "native/src_cumotion/isaac_ros_cumotion"]
+	path = native/src_cumotion/isaac_ros_cumotion
+	url = https://github.com/NVIDIA-ISAAC-ROS/isaac_ros_cumotion.git
+	ignore = dirty
